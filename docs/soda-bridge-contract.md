@@ -94,6 +94,38 @@ libresoda 从 2026-11 起观察到：Android `/luna/search/*` 对未签名请求
   由 libresoda 自动切换到 PC 搜索路径；没有签名器时只能按已知歌曲 ID
   取详情、歌词与流。
 
+实测（2026-12）：签名器用 `sodahub-org/libmssdk` 自建即可，它并不逆向签名算法，
+而是把用户自己客户端里的 `bdms.node` + `metasecml.dll` 包装成本地 `/sign` 服务，
+生成 `x-helios` / `x-medusa`。这两个官方二进制不随仓库分发，需从本机汽水安装目录
+复制到 `vendor/soda-music/`。流程：
+
+```powershell
+git clone https://github.com/sodahub-org/libmssdk.git D:\dev\libmssdk
+# 复制 bdms.node / metasecml.dll 到 D:\dev\libmssdk\vendor\soda-music\
+$env:LIBMSSDK_BDMS_MODULE='D:\dev\libmssdk\vendor\soda-music\bdms.node'
+$env:LIBMSSDK_TOKEN='<本机随机强 token>'
+node D:\dev\libmssdk\src\index.mjs selftest   # 应回 signOk=true
+node D:\dev\libmssdk\src\index.mjs serve      # 默认 127.0.0.1:8899
+# bridge 启动时带同一组 QISHUI_SIGNER_URL / QISHUI_SIGNER_TOKEN
+```
+
+接通后 `/search` 返回真实结果（不再 500 / 空 body），并可用搜索结果里的 `mid`
+继续走详情、歌词、`/stream/resolve` 取流。签名服务等价于账号取流能力，必须只绑
+`127.0.0.1` 并用强 Token，不要公网裸奔；Cookie 和 Token 都不要写进日志或提交。
+
+bridge 的签名器配置来源优先级：`QISHUI_SIGNER_URL` / `QISHUI_SIGNER_TOKEN`
+环境变量 > bridge 可执行文件同目录的 `signer.json`（`{"url":"...","token":"..."}`）。
+应用自动拉起的 bridge 不带环境变量，因此把两值写进同目录 `signer.json` 即可让
+搜索持续可用。该文件与 `cookie.txt` 都在 `.gitignore` 中，绝不提交。
+
+### 登录（扫码）
+
+应用登录页把 `/login/qrcode/{channel}` 的 `data` 字段当纯 base64 图片解码，
+故 bridge 把 `img` 里的 data URL 去掉 `data:image/png;base64,` 前缀后放进 `data`。
+扫码确认后 `/login/qrcode/{channel}/status` 返回 `done=true`，bridge 会把新的
+登录态写回同目录 `cookie.txt`（只保留 5 个必要字段），重启后仍然有效。
+未配签名器时扫码链路仍可用（Passport 登录不依赖应用级签名）。
+
 ### 歌词差异
 
 汽水 `get_lyrics()` 返回逐字歌词后转 LRC，没有 QQ 的 QRC 逐字时间轴。

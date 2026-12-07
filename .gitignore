@@ -15,6 +15,10 @@ quaver-astra-*
 # Rust bridge 构建产物
 /bridge/soda/target/
 
+# 汽水登录凭证与签名器配置（本机私有，绝不提交）
+cookie.txt
+signer.json
+
 # 删除操作产生的回收站
 .Trash-*/
 

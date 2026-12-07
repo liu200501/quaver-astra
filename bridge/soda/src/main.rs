@@ -153,13 +153,21 @@ async fn login_qr(
     AxumPath(_channel): AxumPath<String>,
 ) -> Response {
     match state.soda.create_qr() {
-        Ok(session) => ok(json!({
-            "qr_type": "soda",
-            "identifier": session.token,
-            "mimetype": "text/plain",
-            "data": session.scan_url,
-            "img": session.qr_image,
-        })),
+        Ok(session) => {
+            // 应用登录页把 data 当纯 base64 图片解码：data URL 要去掉前缀。
+            let data = session
+                .qr_image
+                .strip_prefix("data:image/png;base64,")
+                .unwrap_or(&session.qr_image)
+                .to_string();
+            ok(json!({
+                "qr_type": "soda",
+                "identifier": session.token,
+                "mimetype": "image/png",
+                "data": data,
+                "img": session.qr_image,
+            }))
+        }
         Err(err) => err_response(err),
     }
 }
@@ -179,6 +187,11 @@ async fn login_qr_status(
                 libresoda::model::QRLoginStatus::Expired => 3,
                 libresoda::model::QRLoginStatus::Failed => 4,
             };
+            if result.status == libresoda::model::QRLoginStatus::Success
+                && !result.cookie.trim().is_empty()
+            {
+                persist_cookie(&result.cookie);
+            }
             ok(json!({
                 "event": event,
                 "done": result.status == libresoda::model::QRLoginStatus::Success,
@@ -450,31 +463,84 @@ fn load_cookie() -> String {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
-            env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|dir| dir.join("cookie.txt")))
-                .and_then(|path| fs::read_to_string(path).ok())
+            sibling_file("cookie.txt").and_then(|path| fs::read_to_string(path).ok())
         })
         .unwrap_or_default();
-    const KEEP: [&str; 5] = [
-        "sessionid",
-        "sessionid_ss",
-        "sid_tt",
-        "passport_csrf_token",
-        "ttwid",
-    ];
+    filter_cookie(&raw)
+}
+
+/// 可执行文件同目录的辅助配置文件路径。
+fn sibling_file(name: &str) -> Option<PathBuf> {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+}
+
+/// 签名器配置：环境变量优先，其次读同目录 signer.json。
+/// 环境变量名与 libresoda 约定一致；文件只在本机保存，不进日志、不提交。
+fn load_signer() -> Option<HttpSignature> {
+    let (url, token) = match env::var("QISHUI_SIGNER_URL") {
+        Ok(url) if !url.trim().is_empty() => (
+            url.trim().to_string(),
+            env::var("QISHUI_SIGNER_TOKEN").unwrap_or_default(),
+        ),
+        _ => {
+            let path = sibling_file("signer.json")?;
+            let raw = fs::read_to_string(path).ok()?;
+            let value: Value = serde_json::from_str(&raw).ok()?;
+            (
+                value.get("url").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                value
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            )
+        }
+    };
+    if url.is_empty() {
+        return None;
+    }
+    Some(HttpSignature::new(url).with_token(token))
+}
+
+const COOKIE_KEEP: [&str; 5] = [
+    "sessionid",
+    "sessionid_ss",
+    "sid_tt",
+    "passport_csrf_token",
+    "ttwid",
+];
+
+/// 只保留登录必需字段，去掉空值与多余空格。
+fn filter_cookie(raw: &str) -> String {
     raw.split(';')
         .filter_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
             let name = name.trim();
             let value = value.trim();
-            if value.is_empty() || !KEEP.contains(&name) {
+            if value.is_empty() || !COOKIE_KEEP.contains(&name) {
                 return None;
             }
             Some(format!("{name}={value}"))
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// 扫码成功后把登录态写回同目录 cookie.txt，避免重启后丢失。
+fn persist_cookie(raw: &str) {
+    let Some(path) = sibling_file("cookie.txt") else {
+        return;
+    };
+    let filtered = filter_cookie(raw);
+    if filtered.is_empty() {
+        return;
+    }
+    if fs::write(&path, filtered).is_err() {
+        eprintln!("汽水登录: cookie.txt 写入失败，登录态仅保存在本次进程内");
+    }
 }
 
 fn default_cache_dir() -> PathBuf {
@@ -500,11 +566,16 @@ async fn main() -> io::Result<()> {
         fp: env::var("SODA_FP").unwrap_or_default(),
         ..Default::default()
     });
-    if let Some(provider) = HttpSignature::from_env() {
+    if let Some(provider) = load_signer() {
         use libresoda::soda::signature::SignatureProvider;
         if !provider.exposes_credentials_over_plain_http() {
+            eprintln!("汽水签名器: 已启用");
             soda.set_signature_provider(Arc::new(provider));
+        } else {
+            eprintln!("汽水签名器: 已忽略不安全的明文配置（仅允许 127.0.0.1）");
         }
+    } else {
+        eprintln!("汽水签名器: 未配置，搜索不可用（详见 docs/soda-bridge-contract.md）");
     }
     let cache_dir = default_cache_dir();
     fs::create_dir_all(&cache_dir)?;
