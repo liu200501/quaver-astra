@@ -6,7 +6,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -84,7 +83,7 @@ fn to_song(song: &Song) -> Value {
     };
     json!({
         "mid": format!("soda:{}", song.id),
-        "id": song.id.parse::<i64>().unwrap_or_else(|_| (song.id.parse::<u64>().unwrap_or(0) as i64)),
+        "id": song.id.parse::<i64>().unwrap_or_else(|_| song.id.parse::<u64>().unwrap_or(0) as i64),
         "name": song.name,
         "title": song.name,
         "subtitle": song.album,
@@ -94,7 +93,7 @@ fn to_song(song: &Song) -> Value {
     })
 }
 
-fn tier_id(quality: &str) -> String {
+fn tier_id(quality: &str) -> &'static str {
     match quality.to_ascii_lowercase().as_str() {
         "hires" | "hi-res" | "hires_lossless" => "hires",
         "lossless" | "flac" => "flac",
@@ -265,7 +264,7 @@ async fn lyric(
     match state.soda.parse(&id) {
         Ok(song) => match state.soda.get_lyrics(&song) {
             Ok(lrc) => ok(json!({
-                "songid": id.parse::<i64>().unwrap_or_else(|_| (id.parse::<u64>().unwrap_or(0) as i64)),
+                "songid": id.parse::<i64>().unwrap_or_else(|_| id.parse::<u64>().unwrap_or(0) as i64),
                 "lyric": lrc,
                 "trans": "",
                 "roma": "",
@@ -403,7 +402,6 @@ async fn cache_music_limit(
 }
 
 async fn cache_music_dir(
-    State(state): State<AppState>,
     Json(body): Json<CacheDirBody>,
 ) -> Response {
     let dir = if body.dir.trim().is_empty() {
