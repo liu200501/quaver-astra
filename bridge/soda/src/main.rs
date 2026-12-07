@@ -483,10 +483,12 @@ fn image_url(v: Option<&Value>) -> String {
     String::new()
 }
 
-/// 判断对象是否像一条 track（有 id 且 name/title 至少一个）。
+/// 判断对象是否像一条 track：要有 id、name，并且带 artists 或 duration
+/// （歌单只有 id+name+url_cover，靠这个区分，避免把歌单标题当歌曲）。
 fn looks_like_track(v: &Value) -> bool {
     !first_str(v, &["id", "track_id"]).is_empty()
-        && (!first_str(v, &["name", "title"]).is_empty())
+        && !first_str(v, &["name", "title"]).is_empty()
+        && (v.get("artists").is_some() || v.get("duration").is_some())
 }
 
 /// 把汽水 track 原始对象转成 quaver to_song 风格的 Song。
@@ -516,7 +518,9 @@ fn raw_track_to_song(t: &Value) -> Value {
     let album_obj = t.get("album").unwrap_or(&null_val);
     let album_name = first_str(album_obj, &["name", "title"]);
     let album_mid = first_str(album_obj, &["id"]);
-    let duration = t.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    // 汽水 duration 是毫秒；quaver 的 interval 是秒。
+    let duration_ms = t.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    let duration = if duration_ms > 10000 { duration_ms / 1000 } else { duration_ms };
     json!({
         "mid": format!("soda:{id}"),
         "id": id.parse::<i64>().unwrap_or_else(|_| id.parse::<u64>().unwrap_or(0) as i64),
