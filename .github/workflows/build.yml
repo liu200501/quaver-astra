@@ -361,7 +361,7 @@ jobs:
 
   package-windows:
     name: Package Windows (${{ matrix.target }})
-    needs: [version, build]
+    needs: [version, build, build-soda-bridge]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -381,9 +381,7 @@ jobs:
         run: ./scripts/stage-mpv.sh "${{ matrix.target }}" stage
 
       - uses: actions/download-artifact@v7
-        id: download-bridge
         if: matrix.bridge != ''
-        continue-on-error: true
         with:
           name: binary-${{ matrix.target }}-soda-bridge
           path: bridge-bin
