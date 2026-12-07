@@ -31,43 +31,52 @@ func (a *App) loginView(c *ui.Context) {
 	t := c.Theme()
 	if !st.auto {
 		st.auto = true
-		a.detectQQQuick(st)
+		if backend.Source(a.Conf) != backend.SourceSoda {
+			a.detectQQQuick(st)
+		} else {
+			st.quickChecked = true // 汽水源不探测、不显示 QQ 快速登录
+		}
 		a.genQR(st)
 	}
 	// 入场走路由页口径（motion.go）：整页淡入上浮，块间 40ms 错峰。
 	a.pageEnter(c, ui.Column(c).Fill().Center().Gap(14)).Children(func() {
 		head := ui.Column(c).FillWidth().Center().Gap(3)
 		head.Children(func() {
-			ui.Text(c, "登录 QQ 音乐").FontSize(fz(22)).FontWeight(800)
+			title := "登录 QQ 音乐"
+			if backend.Source(a.Conf) == backend.SourceSoda {
+				title = "登录汽水音乐"
+			}
+			ui.Text(c, title).FontSize(fz(22)).FontWeight(800)
 			ui.Text(c, "扫码后凭证只驻留在本机后端内存中").FontSize(fz(12.5)).TextColor(t.TextMuted)
 		})
 		a.enterBlock(c, 0, head)
 
 		mid := ui.Column(c).FillWidth().Center().Gap(14)
 		mid.Children(func() {
-			seg := ui.Row(c).Gap(6).Padding(4).Radius(10).Background(t.SurfaceHover)
-			seg.Children(func() {
-				for i, ch := range []string{"手机", "QQ", "微信"} {
-					idx := i
-					btn := ui.ButtonBase(c).Padding(6, 16).Radius(8)
-					btn.Children(func() {
-						ui.Text(c, ch).FontSize(fz(13))
-					})
-					if idx == st.channel {
-						btn.Background(t.Surface).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.1))
-					}
-					if btn.Clicked() {
-						if st.channel != idx {
-							st.channel = idx
-							st.qr = nil
-							st.expired = false
-							st.gen++
+			if backend.Source(a.Conf) != backend.SourceSoda {
+				seg := ui.Row(c).Gap(6).Padding(4).Radius(10).Background(t.SurfaceHover)
+				seg.Children(func() {
+					for i, ch := range []string{"手机", "QQ", "微信"} {
+						idx := i
+						btn := ui.ButtonBase(c).Padding(6, 16).Radius(8)
+						btn.Children(func() {
+							ui.Text(c, ch).FontSize(fz(13))
+						})
+						if idx == st.channel {
+							btn.Background(t.Surface).Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.1))
+						}
+						if btn.Clicked() {
+							if st.channel != idx {
+								st.channel = idx
+								st.qr = nil
+								st.expired = false
+								st.gen++
+							}
 						}
 					}
-				}
-			})
-
-			a.quickLoginCard(c, st)
+				})
+				a.quickLoginCard(c, st)
+			}
 		})
 		a.enterBlock(c, 1, mid)
 
@@ -220,6 +229,10 @@ func (a *App) genQR(st *loginState) {
 	st.pollStop = false
 	gen := st.gen
 	ch := loginChannels[st.channel]
+	if backend.Source(a.Conf) == backend.SourceSoda {
+		// 汽水源只有一个扫码入口，bridge 的 /login/qrcode/soda 返回纯 base64 图。
+		ch = "soda"
+	}
 	st.status = "正在获取二维码…"
 	go func() {
 		var qr backend.QRCode

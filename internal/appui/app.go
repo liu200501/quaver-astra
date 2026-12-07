@@ -34,6 +34,9 @@ type App struct {
 	Router *ui.Router
 	Covers *CoverCache
 	tint   tintState
+	// qqBase 是启动时内嵌 QQ 后端的地址；运行时切源改 API.Base 后，
+	// 切回 QQ 时要靠它还原（API adapter 持有同一个 Client 指针）。
+	qqBase string
 	// sodaBridge 是汽水源下由本进程拉起的 bridge；QQ 源或未拉起时为 nil。
 	sodaBridge *backend.SodaBridge
 
@@ -45,9 +48,10 @@ type App struct {
 	// glowNow 是本帧使用的辅色（进度条/氛围），由 buildTheme 刷新。
 	glowNow ui.Color
 
-	npOpen    bool
-	npQueue   bool // 正在播放页右栏显示队列（默认显示歌词）
-	queueOpen bool
+	npOpen     bool
+	npQueue    bool // 正在播放页右栏显示队列（默认显示歌词）
+	queueOpen  bool
+	sourceOpen bool // 顶栏左上角音源切换浮窗的开合
 	// queueJumpPending 表示下一次队列列表建出来时要定位到正在播放的歌曲。
 	// 打开停靠栏或正在播放页右栏时置位，列表找到当前曲后清掉。
 	queueJumpPending bool
@@ -219,6 +223,7 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 	a := &App{
 		API:              api,
 		Conf:             store,
+		qqBase:           base,
 		Version:          version,
 		sleep:            newSystemSleepBlocker(),
 		Router:           newAppRouter("/"),
@@ -448,10 +453,20 @@ func (a *App) mainRow(c *ui.Context) {
 // routeArea 把路由页铺进内容区。
 func (a *App) routeArea(c *ui.Context) {
 	a.Router.View(c, func(r *ui.Route) {
+		// 汽水源下 QQ 独占功能不展示：直接回落到首页占位，避免出现空壳页。
+		if backend.Source(a.Conf) == backend.SourceSoda && isQQOnlyRoute(r.Path()) {
+			r.Title("首页")
+			a.sodaPlaceholder(c, "该功能仅 QQ 音乐源提供")
+			return
+		}
 		switch {
 		case r.Match("/"):
 			r.Title("首页")
-			a.homeView(c)
+			if backend.Source(a.Conf) == backend.SourceSoda {
+				a.sodaPlaceholder(c, "推荐内容即将接入；现在可以用顶部「搜索」找歌并播放")
+			} else {
+				a.homeView(c)
+			}
 		case r.Match("/guess"):
 			r.Title("猜你喜欢")
 			a.guessView(c)
@@ -460,10 +475,18 @@ func (a *App) routeArea(c *ui.Context) {
 			a.dailyView(c)
 		case r.Match("/liked"):
 			r.Title("我喜欢")
-			a.likedView(c)
+			if backend.Source(a.Conf) == backend.SourceSoda {
+				a.sodaPlaceholder(c, "汽水「我喜欢」即将接入；当前可先用搜索播放")
+			} else {
+				a.likedView(c)
+			}
 		case r.Match("/playlists"):
 			r.Title("歌单")
-			a.playlistsView(c)
+			if backend.Source(a.Conf) == backend.SourceSoda {
+				a.sodaPlaceholder(c, "汽水歌单即将接入；当前可先用搜索播放")
+			} else {
+				a.playlistsView(c)
+			}
 		case r.Match("/cloud"):
 			r.Title("音乐网盘")
 			a.cloudView(c)
@@ -709,12 +732,14 @@ func (a *App) topBar(c *ui.Context) {
 				a.macWindowButtons(c)
 				ui.Box(c).Width(2)
 			}
+			a.sourceSwitcher(c, t)
+			ui.Box(c).Width(2)
 			a.backOrBrand(c, t)
 		})
 
 		nav := ui.Row(c).AlignItems(ui.Center).Gap(2)
 		nav.Children(func() {
-			for _, it := range navItems {
+			for _, it := range a.currentNavItems() {
 				a.topNavItem(c, t, it)
 			}
 		})
