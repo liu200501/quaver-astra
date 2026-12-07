@@ -141,8 +141,32 @@ func (a *App) sourceSwitcher(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-// sodaPlaceholder 是汽水源框架阶段尚未接通的页面占位。搜索、播放、歌词、
-// 扫码登录已接真实能力；首页推荐/歌单/我喜欢等后续逐个补 bridge 端点。
+// sodaHomeView 是汽水源首页：只展示 bridge 已实现的「新歌速递」与「推荐歌单」，
+// 不显示 QQ 独占的无限电台 / AI 歌单 / 排行榜。
+func (a *App) sodaHomeView(c *ui.Context) {
+	st := &a.home
+	a.ensureHome()
+
+	root := a.pageEnter(c, ui.Box(c).Fill())
+	var items []homeNavItem
+	root.Children(func() {
+		ui.Scroll(c).Fill().Padding(24, 28, 30, 28).Gap(28).
+			TrackScroll(&st.scroll).Children(func() {
+			a.homeHeader(c)
+
+			news := a.homeNewSongs(c, st)
+			recs := a.homeRecommendations(c, st)
+			items = []homeNavItem{
+				{label: "新歌速递", anchor: news, top: true},
+				{label: "推荐歌单", anchor: recs},
+			}
+		})
+		a.homeQuickNav(c, items, a.homeActiveSection(items))
+	})
+}
+
+// sodaPlaceholder 是汽水源尚未接通的页面占位。搜索、播放、歌词、扫码登录、
+// 我喜欢、首页推荐均已接真实能力。
 func (a *App) sodaPlaceholder(c *ui.Context, message string) {
 	t := c.Theme()
 	a.pageEnter(c, ui.Column(c).Fill().Center().Gap(10)).Children(func() {

@@ -463,7 +463,7 @@ func (a *App) routeArea(c *ui.Context) {
 		case r.Match("/"):
 			r.Title("首页")
 			if backend.Source(a.Conf) == backend.SourceSoda {
-				a.sodaPlaceholder(c, "推荐内容即将接入；现在可以用顶部「搜索」找歌并播放")
+				a.sodaHomeView(c)
 			} else {
 				a.homeView(c)
 			}
@@ -475,11 +475,7 @@ func (a *App) routeArea(c *ui.Context) {
 			a.dailyView(c)
 		case r.Match("/liked"):
 			r.Title("我喜欢")
-			if backend.Source(a.Conf) == backend.SourceSoda {
-				a.sodaPlaceholder(c, "汽水「我喜欢」即将接入；当前可先用搜索播放")
-			} else {
-				a.likedView(c)
-			}
+			a.likedView(c)
 		case r.Match("/playlists"):
 			r.Title("歌单")
 			if backend.Source(a.Conf) == backend.SourceSoda {

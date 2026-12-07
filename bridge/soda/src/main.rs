@@ -448,6 +448,218 @@ async fn cache_music_dir(
     ok(cache_status(&dir, max))
 }
 
+// ===== 汽水「我喜欢」与「首页推荐」 =====
+// libresoda 返回官方原始 JSON，字段随版本变动较大。这里用递归解析把
+// track / playlist 从任意嵌套结构里捞出来，转换成 quaver 前端的 Song /
+// SonglistSummary 形状，避免绑死某一版客户端的字段路径。
+
+/// 递归找对象里第一个非空字符串字段（按候选顺序）。
+fn first_str(v: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(s) = v.get(*k).and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                return s.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// 从 Image 结构 {urls:[..], uri, template_prefix} 拼封面地址。
+fn image_url(v: Option<&Value>) -> String {
+    let Some(img) = v else { return String::new() };
+    if let Some(first) = img.get("urls").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str) {
+        let base = first.trim();
+        let uri = first_str(img, &["uri"]);
+        let tpl = first_str(img, &["template_prefix"]);
+        if !uri.is_empty() && !tpl.is_empty() {
+            return format!("https://p3-luna.douyinpic.com/img/{uri}~{tpl}-resize:960:960.png");
+        }
+        if !uri.is_empty() && !base.contains(&uri) {
+            return format!("{base}{uri}");
+        }
+        return base.to_string();
+    }
+    String::new()
+}
+
+/// 判断对象是否像一条 track（有 id 且 name/title 至少一个）。
+fn looks_like_track(v: &Value) -> bool {
+    !first_str(v, &["id", "track_id"]).is_empty()
+        && (!first_str(v, &["name", "title"]).is_empty())
+}
+
+/// 把汽水 track 原始对象转成 quaver to_song 风格的 Song。
+fn raw_track_to_song(t: &Value) -> Value {
+    let id = first_str(t, &["id", "track_id"]);
+    let name = first_str(t, &["name", "title"]);
+    let artists: Vec<Value> = t
+        .get("artists")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    let n = first_str(a, &["name"]);
+                    if n.is_empty() { None } else {
+                        Some(json!({"id":0,"mid":first_str(a,&["id"]),"name":n,"pmid":""}))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let artist_name = if artists.is_empty() {
+        first_str(t, &["artist"])
+    } else {
+        artists.iter().filter_map(|a| a.get("name").and_then(Value::as_str)).collect::<Vec<_>>().join("/")
+    };
+    let null_val = Value::Null;
+    let album_obj = t.get("album").unwrap_or(&null_val);
+    let album_name = first_str(album_obj, &["name", "title"]);
+    let album_mid = first_str(album_obj, &["id"]);
+    let duration = t.get("duration").and_then(Value::as_i64).unwrap_or(0);
+    json!({
+        "mid": format!("soda:{id}"),
+        "id": id.parse::<i64>().unwrap_or_else(|_| id.parse::<u64>().unwrap_or(0) as i64),
+        "name": name,
+        "title": name,
+        "subtitle": album_name,
+        "singer": if artists.is_empty() { json!([{"id":0,"mid":"","name":artist_name,"pmid":""}]) } else { json!(artists) },
+        "album": {"mid":album_mid,"name":album_name,"pmid":""},
+        "interval": duration.max(0) as i32,
+    })
+}
+
+/// 深度优先遍历 JSON，收集所有"像 track"的对象（去重 by id），转换成 Song 列表。
+fn collect_tracks(v: &Value, out: &mut Vec<Value>, seen: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            // track_wrapper.track / entity.track 这类包装：只取最内层的 track 对象，
+            // 避免把一个 track 的父节点也误判。looks_like_track 已经要求有 name，
+            // 父包装节点一般没有，所以直接判断即可。
+            if looks_like_track(v) {
+                let id = first_str(v, &["id", "track_id"]);
+                if !seen.contains(&id) {
+                    seen.push(id);
+                    out.push(raw_track_to_song(v));
+                }
+            }
+            for value in map.values() {
+                collect_tracks(value, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_tracks(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 递归收集歌单对象（有 id + title/public_title + count_tracks/cover）。
+fn collect_playlists(v: &Value, out: &mut Vec<Value>, seen: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            let id = first_str(v, &["id"]);
+            let title = first_str(v, &["public_title", "title"]);
+            let has_cover = v.get("url_cover").is_some();
+            if !id.is_empty() && !title.is_empty() && has_cover {
+                if !seen.contains(&id) {
+                    seen.push(id.clone());
+                    let null_val = Value::Null;
+                    let owner = v.get("owner").unwrap_or(&null_val);
+                    out.push(json!({
+                        "id": id.parse::<i64>().unwrap_or_else(|_| id.parse::<u64>().unwrap_or(0) as i64),
+                        "title": title,
+                        "picurl": image_url(v.get("url_cover")),
+                        "desc": first_str(v, &["desc"]),
+                        "songnum": first_str(v, &["count_tracks"]).parse::<i64>().unwrap_or(
+                            v.get("count_tracks").and_then(Value::as_i64).unwrap_or(0)
+                        ),
+                        "listennum": 0,
+                        "nickname": first_str(owner, &["nickname", "public_name"]),
+                    }));
+                }
+            }
+            for value in map.values() {
+                collect_playlists(value, out, seen);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_playlists(item, out, seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 诊断端点：返回 libresoda 收藏原始 JSON（仅本机 bridge，便于校准解析）。
+async fn debug_liked(State(state): State<AppState>) -> Response {
+    match state.soda.collected_items("", 20, &["playable"]) {
+        Ok(items) => ok(json!({"count": items.len(), "items": items})),
+        Err(err) => err_response(err),
+    }
+}
+
+/// 诊断端点：返回发现页原始 JSON。
+async fn debug_discover(State(state): State<AppState>) -> Response {
+    match state.soda.fetch_discover() {
+        Ok(value) => ok(value),
+        Err(err) => err_response(err),
+    }
+}
+
+/// GET /user/liked → SonglistDetail（我喜欢）。
+async fn user_liked(State(state): State<AppState>) -> Response {
+    match state.soda.collected_items("", 200, &["playable"]) {
+        Ok(items) => {
+            let mut songs = Vec::new();
+            let mut seen = Vec::new();
+            for item in items {
+                if let Some(p) = item.playable {
+                    collect_tracks(&p, &mut songs, &mut seen);
+                }
+            }
+            let total = songs.len() as i64;
+            ok(json!({
+                "info": {"id":0,"title":"我喜欢","songnum":total},
+                "creator": {},
+                "songs": songs,
+                "hasmore": 0,
+                "total": total,
+            }))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+/// GET /recommend/newsong → {songs:[]}（首页推荐曲目，取发现页里的 track）。
+async fn recommend_newsong(State(state): State<AppState>) -> Response {
+    match state.soda.fetch_discover() {
+        Ok(value) => {
+            let mut songs = Vec::new();
+            let mut seen = Vec::new();
+            collect_tracks(&value, &mut songs, &mut seen);
+            ok(json!({"songs": songs}))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+/// GET /recommend/songlist → {songlists:[]}（首页推荐歌单，取发现页里的 playlist）。
+async fn recommend_songlist(State(state): State<AppState>) -> Response {
+    match state.soda.fetch_discover() {
+        Ok(value) => {
+            let mut lists = Vec::new();
+            let mut seen = Vec::new();
+            collect_playlists(&value, &mut lists, &mut seen);
+            ok(json!({"songlists": lists}))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
 async fn empty(Query(_): Query<HashMap<String, String>>) -> Response {
     ok(Value::Null)
 }
@@ -603,7 +815,11 @@ async fn main() -> io::Result<()> {
         .route("/cache/music/clear", post(cache_music_clear))
         .route("/cache/music/limit", post(cache_music_limit))
         .route("/cache/music/dir", post(cache_music_dir))
-        .route("/user/liked", get(empty))
+        .route("/user/liked", get(user_liked))
+        .route("/recommend/newsong", get(recommend_newsong))
+        .route("/recommend/songlist", get(recommend_songlist))
+        .route("/debug/liked", get(debug_liked))
+        .route("/debug/discover", get(debug_discover))
         .route("/user/created-songlists", get(empty))
         .route("/songlist/detail", get(empty))
         .route("/login/qq-quick", get(empty))
