@@ -443,6 +443,40 @@ async fn empty_post(Json(_): Json<Value>) -> Response {
     ok(Value::Null)
 }
 
+/// 读取汽水登录 Cookie：环境变量优先，其次可执行文件同目录的 cookie.txt。
+/// 只保留登录必需的几项，避免把整串浏览器 Cookie（含第三方追踪字段）发给汽水。
+fn load_cookie() -> String {
+    let raw = env::var("SODA_COOKIE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("cookie.txt")))
+                .and_then(|path| fs::read_to_string(path).ok())
+        })
+        .unwrap_or_default();
+    const KEEP: [&str; 5] = [
+        "sessionid",
+        "sessionid_ss",
+        "sid_tt",
+        "passport_csrf_token",
+        "ttwid",
+    ];
+    raw.split(';')
+        .filter_map(|pair| {
+            let (name, value) = pair.trim().split_once('=')?;
+            let name = name.trim();
+            let value = value.trim();
+            if value.is_empty() || !KEEP.contains(&name) {
+                return None;
+            }
+            Some(format!("{name}={value}"))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn default_cache_dir() -> PathBuf {
     env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -459,8 +493,7 @@ async fn main() -> io::Result<()> {
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(18081);
-    let cookie = env::var("SODA_COOKIE").unwrap_or_default();
-    let soda = Arc::new(Soda::new(cookie));
+    let soda = Arc::new(Soda::new(load_cookie()));
     soda.set_app_credentials(AppCredentials {
         device_id: env::var("SODA_DEVICE_ID").unwrap_or_default(),
         iid: env::var("SODA_IID").unwrap_or_default(),
