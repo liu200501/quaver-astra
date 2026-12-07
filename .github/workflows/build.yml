@@ -224,7 +224,7 @@ jobs:
 
   package-linux:
     name: Package AppImage (${{ matrix.target }})
-    needs: [version, build, stage-linux-mpv]
+    needs: [version, build, stage-linux-mpv, build-soda-bridge]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -245,6 +245,11 @@ jobs:
           name: runtime-${{ matrix.target }}
           path: runtime
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}-soda-bridge
+          path: bridge-bin
+
       - name: Install appimagetool
         env:
           GH_TOKEN: ${{ github.token }}
@@ -262,7 +267,8 @@ jobs:
             "binary/${{ matrix.binary }}" \
             runtime \
             "$VERSION" \
-            "out/Quaver-Astra-$VERSION-${{ matrix.target }}.AppImage"
+            "out/Quaver-Astra-$VERSION-${{ matrix.target }}.AppImage" \
+            "bridge-bin/quaver-soda-bridge-${{ matrix.target }}"
           test -s out/*.AppImage
 
       - uses: actions/upload-artifact@v7
@@ -321,7 +327,7 @@ jobs:
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm zstd desktop-file-utils
+          sudo apt-get install -y rpm zstd
 
       - name: Build system packages
         env:
@@ -351,14 +357,14 @@ jobs:
 
   package-windows:
     name: Package Windows (${{ matrix.target }})
-    needs: [version, build]
+    needs: [version, build, build-soda-bridge]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: windows-amd64, arch: amd64 }
-          - { target: windows-arm64, arch: arm64 }
+          - { target: windows-amd64, arch: amd64, bridge: quaver-soda-bridge-windows-amd64.exe }
+          - { target: windows-arm64, arch: arm64, bridge: "" }
     steps:
       - uses: actions/checkout@v7
 
@@ -370,17 +376,27 @@ jobs:
       - name: Stage official mpv
         run: ./scripts/stage-mpv.sh "${{ matrix.target }}" stage
 
+      - uses: actions/download-artifact@v7
+        if: matrix.bridge != ''
+        with:
+          name: binary-${{ matrix.target }}-soda-bridge
+          path: bridge-bin
+
       - name: Build Windows archive
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          BRIDGE: ${{ matrix.bridge }}
         run: |
           mkdir -p out
+          bridge_arg=()
+          if [ -n "$BRIDGE" ]; then bridge_arg=("bridge-bin/$BRIDGE"); fi
           ./scripts/package-windows.sh \
             "binary/quaver-astra-${{ matrix.target }}.exe" \
             stage/mpv \
             "$VERSION" \
             "${{ matrix.arch }}" \
-            "out/Quaver-Astra-$VERSION-windows-${{ matrix.arch }}.zip"
+            "out/Quaver-Astra-$VERSION-windows-${{ matrix.arch }}.zip" \
+            "${bridge_arg[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -390,7 +406,7 @@ jobs:
 
   package-macos:
     name: Package macOS DMG (arm64)
-    needs: [version, build]
+    needs: [version, build, build-soda-bridge]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -403,6 +419,11 @@ jobs:
       - name: Stage official mpv
         run: ./scripts/stage-mpv.sh macos-arm64 stage
 
+      - uses: actions/download-artifact@v7
+        with:
+          name: binary-macos-arm64-soda-bridge
+          path: bridge-bin
+
       - name: Build DMG
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -412,7 +433,8 @@ jobs:
             binary/quaver-astra-macos-arm64 \
             stage/mpv \
             "$VERSION" \
-            "out/Quaver-Astra-$VERSION-macos-arm64.dmg"
+            "out/Quaver-Astra-$VERSION-macos-arm64.dmg" \
+            bridge-bin/quaver-soda-bridge-macos-arm64
 
       - uses: actions/upload-artifact@v7
         with:

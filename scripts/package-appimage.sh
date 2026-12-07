@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Assemble a Quaver Astra AppImage from a cross-compiled binary and staged mpv.
 #
-# Usage: package-appimage.sh <x86_64|aarch64> <binary> <mpv-root> <version> <output>
+# Usage: package-appimage.sh <x86_64|aarch64> <binary> <mpv-root> <version> <output> [bridge]
 set -euo pipefail
 
 arch="${1:?arch required}"
@@ -9,6 +9,7 @@ binary="${2:?binary required}"
 mpv_root="${3:?mpv root required}"
 version="${4:?version required}"
 output="${5:?output required}"
+bridge="${6:-}"
 case "$arch" in x86_64|aarch64) ;; *) echo "unsupported AppImage arch: $arch" >&2; exit 2 ;; esac
 
 root=$(mktemp -d)
@@ -17,6 +18,10 @@ appdir="$root/Quaver Astra.AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share/quaver-astra" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor/512x512/apps"
 
 install -m 0755 "$binary" "$appdir/usr/bin/quaver-astra"
+if [ -n "$bridge" ]; then
+  [ -f "$bridge" ] || { echo "bridge not found: $bridge" >&2; exit 1; }
+  install -m 0755 "$bridge" "$appdir/usr/bin/quaver-soda-bridge"
+fi
 cp -a "$mpv_root" "$appdir/usr/share/quaver-astra/mpv"
 install -m 0644 img/app-icon.png "$appdir/usr/share/icons/hicolor/512x512/apps/quaver-astra.png"
 install -m 0644 img/app-icon.png "$appdir/quaver-astra.png"

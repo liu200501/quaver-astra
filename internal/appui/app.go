@@ -34,6 +34,8 @@ type App struct {
 	Router *ui.Router
 	Covers *CoverCache
 	tint   tintState
+	// sodaBridge 是汽水源下由本进程拉起的 bridge；QQ 源或未拉起时为 nil。
+	sodaBridge *backend.SodaBridge
 
 	// Version 是当前构建版本（发布 CI 用 -X main.version 注入）；Upd 与 upd
 	// 共同驱动「设置 → 关于」里的自动更新。
@@ -226,6 +228,12 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 		playlist:         map[int64]*playlistState{},
 		lastLyricLine:    -2,
 	}
+	if bridge, err := backend.StartSodaBridge(store, base); err != nil {
+		// 探测/日志不阻塞启动：设置页仍会显示未就绪诊断，QQ 源完全不受影响。
+		fmt.Fprintln(os.Stderr, "汽水 bridge:", err)
+	} else {
+		a.sodaBridge = bridge
+	}
 	pl := player.New(newAPIAdapter(api, a.localCacheSeed), a.newPlaybackEngine(), store)
 	a.PL = pl
 	// 缓存上限只存在内嵌后端的内存里，启动后按用户设置重推一次。
@@ -259,6 +267,7 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		a.quitStarted.Store(true)
+		a.sodaBridge.Close()
 		if a.media != nil {
 			a.media.Close()
 		}

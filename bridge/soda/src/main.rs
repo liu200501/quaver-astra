@@ -320,7 +320,23 @@ async fn stream_file(
 ) -> Response {
     let path = match state.streams.read().await.get(&token).cloned() {
         Some(path) => path,
-        None => return fail(StatusCode::NOT_FOUND, -1, "unknown stream token"),
+        None => {
+            // token 形如 soda-<id>；bridge 重启后内存映射会丢失，但缓存文件
+            // 还在。按文件名回退，避免播放器重启后拿到失效的音频 URL。
+            let id = token.strip_prefix("soda-").unwrap_or("");
+            if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+                return fail(StatusCode::NOT_FOUND, -1, "unknown stream token");
+            }
+            let candidates = ["m4a", "mp3", "flac", "ogg"];
+            let found = candidates
+                .iter()
+                .map(|ext| state.cache_dir.join(format!("{id}.{ext}")))
+                .find(|path| path.is_file());
+            match found {
+                Some(path) => path,
+                None => return fail(StatusCode::NOT_FOUND, -1, "unknown stream token"),
+            }
+        }
     };
     let range = request.headers().get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_string);
     match tokio::fs::read(&path).await {

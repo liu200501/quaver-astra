@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Package an arm64 macOS app bundle and DMG with the official mpv runtime.
 #
-# Usage: package-macos.sh <binary> <mpv-root> <version> <output.dmg>
+# Usage: package-macos.sh <binary> <mpv-root> <version> <output.dmg> [bridge]
 set -euo pipefail
 binary="${1:?binary required}"
 mpv_root="${2:?mpv root required}"
 version="${3:?version required}"
 output="${4:?output required}"
+bridge="${5:-}"
 [ "$(uname -s)" = Darwin ] || { echo "package-macos.sh must run on macOS" >&2; exit 2; }
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 app="$root/Quaver Astra.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 0755 "$binary" "$app/Contents/MacOS/quaver-astra"
+if [ -n "$bridge" ]; then
+  [ -f "$bridge" ] || { echo "bridge not found: $bridge" >&2; exit 1; }
+  install -m 0755 "$bridge" "$app/Contents/MacOS/quaver-soda-bridge"
+fi
 cp -a "$mpv_root" "$app/Contents/Resources/mpv"
 # icns 从同一张母图现场生成（iconset 全尺寸缩放 + iconutil 打包），
 # 避免仓库里存一份与源图脱节的二进制 icns。macOS runner 自带 sips/iconutil。
