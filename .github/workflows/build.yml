@@ -224,7 +224,7 @@ jobs:
 
   package-linux:
     name: Package AppImage (${{ matrix.target }})
-    needs: [version, build, stage-linux-mpv, build-soda-bridge]
+    needs: [version, build, stage-linux-mpv]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -246,6 +246,8 @@ jobs:
           path: runtime
 
       - uses: actions/download-artifact@v7
+        id: download-bridge
+        continue-on-error: true
         with:
           name: binary-${{ matrix.target }}-soda-bridge
           path: bridge-bin
@@ -262,13 +264,17 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p out
+          BRIDGE_ARG=""
+          if [ -f "bridge-bin/quaver-soda-bridge-${{ matrix.target }}" ]; then
+            BRIDGE_ARG="bridge-bin/quaver-soda-bridge-${{ matrix.target }}"
+          fi
           ./scripts/package-appimage.sh \
             "${{ matrix.appimage_arch }}" \
             "binary/${{ matrix.binary }}" \
             runtime \
             "$VERSION" \
             "out/Quaver-Astra-$VERSION-${{ matrix.target }}.AppImage" \
-            "bridge-bin/quaver-soda-bridge-${{ matrix.target }}"
+            "${BRIDGE_ARG}"
           test -s out/*.AppImage
 
       - uses: actions/upload-artifact@v7
@@ -357,7 +363,7 @@ jobs:
 
   package-windows:
     name: Package Windows (${{ matrix.target }})
-    needs: [version, build, build-soda-bridge]
+    needs: [version, build]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -377,7 +383,9 @@ jobs:
         run: ./scripts/stage-mpv.sh "${{ matrix.target }}" stage
 
       - uses: actions/download-artifact@v7
+        id: download-bridge
         if: matrix.bridge != ''
+        continue-on-error: true
         with:
           name: binary-${{ matrix.target }}-soda-bridge
           path: bridge-bin
@@ -389,7 +397,7 @@ jobs:
         run: |
           mkdir -p out
           bridge_arg=()
-          if [ -n "$BRIDGE" ]; then bridge_arg=("bridge-bin/$BRIDGE"); fi
+          if [ -n "$BRIDGE" ] && [ -f "bridge-bin/$BRIDGE" ]; then bridge_arg=("bridge-bin/$BRIDGE"); fi
           ./scripts/package-windows.sh \
             "binary/quaver-astra-${{ matrix.target }}.exe" \
             stage/mpv \
@@ -406,7 +414,7 @@ jobs:
 
   package-macos:
     name: Package macOS DMG (arm64)
-    needs: [version, build, build-soda-bridge]
+    needs: [version, build]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -420,6 +428,8 @@ jobs:
         run: ./scripts/stage-mpv.sh macos-arm64 stage
 
       - uses: actions/download-artifact@v7
+        id: download-bridge
+        continue-on-error: true
         with:
           name: binary-macos-arm64-soda-bridge
           path: bridge-bin
@@ -429,12 +439,16 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p out
+          BRIDGE_ARG=""
+          if [ -f "bridge-bin/quaver-soda-bridge-macos-arm64" ]; then
+            BRIDGE_ARG="bridge-bin/quaver-soda-bridge-macos-arm64"
+          fi
           ./scripts/package-macos.sh \
             binary/quaver-astra-macos-arm64 \
             stage/mpv \
             "$VERSION" \
             "out/Quaver-Astra-$VERSION-macos-arm64.dmg" \
-            bridge-bin/quaver-soda-bridge-macos-arm64
+            "$BRIDGE_ARG"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -445,7 +459,7 @@ jobs:
   release:
     name: Publish release
     if: github.event_name == 'push'
-    needs: [version, package-linux, package-linux-system, package-loong64, package-windows, package-macos, build-soda-bridge]
+    needs: [version, package-linux, package-linux-system, package-loong64, package-windows, package-macos]
     runs-on: ubuntu-24.04
     # 快照 release 是共享的单一 tag：串行发布，避免不同分支并发覆盖。
     concurrency:
