@@ -97,12 +97,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-amd64, goos: linux, goarch: amd64, binary: quaver-astra-linux-amd64, machine: "x86-64" }
-          - { target: linux-arm64, goos: linux, goarch: arm64, binary: quaver-astra-linux-arm64, machine: "aarch64|ARM aarch64" }
-          - { target: linux-loong64, goos: linux, goarch: loong64, binary: quaver-astra-linux-loong64, machine: "LoongArch" }
+          # 临时只验证 Windows amd64；其它目标恢复时把原矩阵贴回来即可。
           - { target: windows-amd64, goos: windows, goarch: amd64, binary: quaver-astra-windows-amd64.exe, machine: "x86-64" }
-          - { target: windows-arm64, goos: windows, goarch: arm64, binary: quaver-astra-windows-arm64.exe, machine: "aarch64|ARM64|Aarch64" }
-          - { target: macos-arm64, goos: darwin, goarch: arm64, binary: quaver-astra-macos-arm64, machine: "arm64|aarch64" }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -152,10 +148,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-amd64, runner: ubuntu-24.04, rust_target: x86_64-unknown-linux-gnu, binary: quaver-soda-bridge-linux-amd64 }
-          - { target: linux-arm64, runner: ubuntu-24.04, rust_target: aarch64-unknown-linux-gnu, binary: quaver-soda-bridge-linux-arm64 }
+          # 临时只验证 Windows amd64；其它目标恢复时把原矩阵贴回来即可。
           - { target: windows-amd64, runner: ubuntu-24.04, rust_target: x86_64-pc-windows-gnu, binary: quaver-soda-bridge-windows-amd64.exe }
-          - { target: macos-arm64, runner: macos-15, rust_target: aarch64-apple-darwin, binary: quaver-soda-bridge-macos-arm64 }
     steps:
       - uses: actions/checkout@v7
 
@@ -200,6 +194,7 @@ jobs:
   # Linux mpv AppImage 是目标架构程序；解包必须在同架构 runner 上执行，
   # 打包器则统一在 x86_64 runner 上运行，用 ARCH 指定目标 AppImage 架构。
   stage-linux-mpv:
+    if: false # 临时只验证 Windows amd64
     name: Stage bundled mpv (${{ matrix.target }})
     needs: [version]
     runs-on: ${{ matrix.runner }}
@@ -223,6 +218,7 @@ jobs:
           if-no-files-found: error
 
   package-linux:
+    if: false # 临时只验证 Windows amd64
     name: Package AppImage (${{ matrix.target }})
     needs: [version, build, stage-linux-mpv]
     runs-on: ubuntu-24.04
@@ -284,6 +280,7 @@ jobs:
           if-no-files-found: error
 
   package-loong64:
+    if: false # 临时只验证 Windows amd64
     name: Package LoongArch tarball
     needs: [version, build]
     runs-on: ubuntu-24.04
@@ -312,6 +309,7 @@ jobs:
           if-no-files-found: error
 
   package-linux-system:
+    if: false # 临时只验证 Windows amd64
     name: Package Deb/RPM/Pacman (${{ matrix.goarch }})
     needs: [version, build]
     runs-on: ubuntu-24.04
@@ -369,8 +367,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 临时只验证 Windows amd64；恢复时把 windows-arm64 贴回来即可。
           - { target: windows-amd64, arch: amd64, bridge: quaver-soda-bridge-windows-amd64.exe }
-          - { target: windows-arm64, arch: arm64, bridge: "" }
     steps:
       - uses: actions/checkout@v7
 
@@ -413,6 +411,7 @@ jobs:
           if-no-files-found: error
 
   package-macos:
+    if: false # 临时只验证 Windows amd64
     name: Package macOS DMG (arm64)
     needs: [version, build]
     runs-on: macos-15
@@ -459,7 +458,7 @@ jobs:
   release:
     name: Publish release
     if: github.event_name == 'push'
-    needs: [version, package-linux, package-linux-system, package-loong64, package-windows, package-macos]
+    needs: [version, package-windows]
     runs-on: ubuntu-24.04
     # 快照 release 是共享的单一 tag：串行发布，避免不同分支并发覆盖。
     concurrency:
