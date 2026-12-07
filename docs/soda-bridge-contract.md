@@ -82,6 +82,18 @@ quaver 播放器把 `Resolved.path` 拼到 API base 后面直接当音频 URL
 （`QISHUI_SIGNER_URL` + `QISHUI_SIGNER_TOKEN` + 设备指纹），未配置时
 `get_download_info` 只会返回 30～60 秒试听片段 —— UI 应如实显示档位为试听。
 
+### 搜索与签名器（实测结论）
+
+libresoda 从 2026-11 起观察到：Android `/luna/search/*` 对未签名请求返回
+空 body（或 `{"extra":{"empty_search":1}}`），PC `/luna/pc/search/all`
+需要应用级签名（`x-helios` / `x-medusa`）。因此：
+
+- 只配 Cookie（从 `cookie.txt` 或 `SODA_COOKIE` 读）能让 `/login/status`
+  正确回报 `logged_in=true`，但**搜索仍会 500 / 空结果**。
+- 要让汽水源真正可搜索，必须配置签名器（`QISHUI_SIGNER_URL` + `QISHUI_SIGNER_TOKEN`），
+  由 libresoda 自动切换到 PC 搜索路径；没有签名器时只能按已知歌曲 ID
+  取详情、歌词与流。
+
 ### 歌词差异
 
 汽水 `get_lyrics()` 返回逐字歌词后转 LRC，没有 QQ 的 QRC 逐字时间轴。
