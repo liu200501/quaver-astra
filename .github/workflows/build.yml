@@ -104,6 +104,59 @@ jobs:
           - { target: windows-arm64, goos: windows, goarch: arm64, binary: quaver-astra-windows-arm64.exe, machine: "aarch64|ARM64|Aarch64" }
           - { target: macos-arm64, goos: darwin, goarch: arm64, binary: quaver-astra-macos-arm64, machine: "arm64|aarch64" }
 
+  build-soda-bridge:
+    name: Build soda bridge (${{ matrix.target }})
+    needs: [version, test]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-amd64, runner: ubuntu-24.04, rust_target: x86_64-unknown-linux-gnu, binary: quaver-soda-bridge-linux-amd64 }
+          - { target: linux-arm64, runner: ubuntu-24.04, rust_target: aarch64-unknown-linux-gnu, binary: quaver-soda-bridge-linux-arm64 }
+          - { target: windows-amd64, runner: ubuntu-24.04, rust_target: x86_64-pc-windows-gnu, binary: quaver-soda-bridge-windows-amd64.exe }
+          - { target: macos-arm64, runner: macos-15, rust_target: aarch64-apple-darwin, binary: quaver-soda-bridge-macos-arm64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Install cross linker
+        if: matrix.target == 'linux-arm64' || matrix.target == 'windows-amd64'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64
+
+      - name: Configure cross linker
+        if: matrix.target == 'linux-arm64' || matrix.target == 'windows-amd64'
+        run: |
+          if [ "${{ matrix.target }}" = "linux-arm64" ]; then
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure macOS cross SDK
+        if: matrix.target == 'macos-arm64'
+        run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Cargo build
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          cargo build --release --manifest-path bridge/soda/Cargo.toml \
+            --target "${{ matrix.rust_target }}"
+          cp "bridge/soda/target/${{ matrix.rust_target }}/release/quaver-soda-bridge${{ matrix.target == 'windows-amd64' && '.exe' || '' }}" \
+            "${{ matrix.binary }}"
+          test -s "${{ matrix.binary }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}-soda-bridge
+          path: ${{ matrix.binary }}
+          if-no-files-found: error
+
     steps:
       - uses: actions/checkout@v7
         with:
@@ -371,7 +424,7 @@ jobs:
   release:
     name: Publish release
     if: github.event_name == 'push'
-    needs: [version, package-linux, package-linux-system, package-loong64, package-windows, package-macos]
+    needs: [version, package-linux, package-linux-system, package-loong64, package-windows, package-macos, build-soda-bridge]
     runs-on: ubuntu-24.04
     # 快照 release 是共享的单一 tag：串行发布，避免不同分支并发覆盖。
     concurrency:

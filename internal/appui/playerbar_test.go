@@ -51,6 +51,45 @@ func TestSeekFracSnapsToExactEndpoints(t *testing.T) {
 	}
 }
 
+// TestPlayerBarCoverDragDoesNotOpenNowPlaying 守住「拖动进度条不误触封面」：
+// 从封面/歌曲信息区起拖越过阈值后转为 seek，原地松开才打开正在播放页。
+func TestPlayerBarCoverDragDoesNotOpenNowPlaying(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	info, ok := tester.Find("正在播放")
+	if !ok {
+		t.Fatalf("歌曲信息区未找到；texts: %v", tester.Texts())
+	}
+	rail, ok := tester.Find("播放进度")
+	if !ok {
+		t.Fatalf("seek rail not found")
+	}
+	x := info.X + 26 // 封面中心
+	y := info.Y + info.H/2
+
+	app.npOpen = false
+	tester.Press(x, y)
+	tester.Move(rail.X+2, y)
+	tester.Frame()
+	tester.Release(rail.X+2, y)
+	tester.Frame()
+	if app.npOpen {
+		t.Fatal("从封面起拖进度条不应打开正在播放页")
+	}
+	if app.seekFrac != 0 {
+		t.Fatalf("从封面起拖到左端 seek fraction = %v，期望 0", app.seekFrac)
+	}
+
+	// 原地点击仍要能打开转盘。
+	tester.Click("正在播放")
+	tester.Frame()
+	if !app.npOpen {
+		t.Fatal("原地点击封面/信息区应打开正在播放页")
+	}
+}
+
 func TestQualityLabelDefaultsToAuto(t *testing.T) {
 	if got := qualityLabel("", false); got != "自动" {
 		t.Fatalf("empty quality label = %q, want 自动", got)

@@ -13,6 +13,32 @@ import (
 	"time"
 )
 
+// 音乐源选择：QQ 走内嵌 Typhoeus-go，Soda 走本地 bridge。
+const (
+	// SourceQQ 是默认的 QQ 音乐源（内嵌 Typhoeus-go）。
+	SourceQQ = "qq"
+	// SourceSoda 是汽水音乐源（外部 bridge，见 scripts/soda-bridge）。
+	SourceSoda = "soda"
+	// SourceConfigKey 保存当前选择的音乐源。
+	SourceConfigKey = "Source.Current"
+	// SodaBaseConfigKey 覆盖汽水 bridge 的监听地址；留空时按当前 QQ 后端
+	// 的 host 拼 127.0.0.1:<port+1>。
+	SodaBaseConfigKey = "Source.SodaBase"
+)
+
+// Source 返回当前选择的音乐源，未知值回落到 QQ。
+func Source(cfg interface{ String(string, string) string }) string {
+	if cfg == nil {
+		return SourceQQ
+	}
+	switch cfg.String(SourceConfigKey, SourceQQ) {
+	case SourceSoda:
+		return SourceSoda
+	default:
+		return SourceQQ
+	}
+}
+
 // APIError 是 quaver-server 信封错误（{code,msg} + HTTP 状态）。
 type APIError struct {
 	Status int // HTTP 状态码
@@ -44,6 +70,54 @@ type Client struct {
 
 func NewClient(base string) *Client {
 	return &Client{Base: base, h: &http.Client{Timeout: 20 * time.Second}}
+}
+
+// SourceStatus 表示当前音乐源以及 bridge 是否可用。
+type SourceStatus struct {
+	Source  string `json:"source"`
+	Base    string `json:"base"`
+	Bridge  bool   `json:"bridge"`
+	Message string `json:"message"`
+}
+
+// ProbeSoda 探测汽水 bridge 的 /health；失败时给出可操作的诊断信息。
+func ProbeSoda(base string) SourceStatus {
+	st := SourceStatus{Source: SourceSoda, Base: base}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(strings.TrimRight(base, "/") + "/health")
+	if err != nil {
+		st.Message = "汽水 bridge 未启动或地址不可达：" + err.Error()
+		return st
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		st.Message = fmt.Sprintf("汽水 bridge /health 返回 HTTP %d", resp.StatusCode)
+		return st
+	}
+	st.Bridge = true
+	st.Message = "汽水 bridge 已就绪"
+	return st
+}
+
+// SodaBase 返回汽水 bridge 地址：配置显式指定优先，否则按 QQ 后端端口 +1
+// 推导（同一个 loopback host）。这样默认开发/发布布局不需要额外配置。
+func SodaBase(cfg interface{ String(string, string) string }, qqBase string) string {
+	if cfg != nil {
+		if v := strings.TrimSpace(cfg.String(SodaBaseConfigKey, "")); v != "" {
+			return strings.TrimRight(v, "/")
+		}
+	}
+	u, err := url.Parse(qqBase)
+	if err == nil && u.Hostname() != "" {
+		port := 18081
+		if p := u.Port(); p != "" {
+			if n, err := strconv.Atoi(p); err == nil && n > 0 && n < 65535 {
+				port = n + 1
+			}
+		}
+		return u.Scheme + "://" + u.Hostname() + ":" + strconv.Itoa(port)
+	}
+	return "http://127.0.0.1:18081"
 }
 
 func (c *Client) do(method, path string, body []byte) (json.RawMessage, error) {

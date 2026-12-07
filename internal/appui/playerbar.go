@@ -33,30 +33,43 @@ func qualityLabel(tier string, degraded bool) string {
 // barH 是底部播放条的高度。
 const barH = 84.0
 
-// barHits 收集这一帧播放条里的交互控件。整条 bar 现在同时是进度条：
-// 按下空白处开始 seek，之后指针越过任何按钮都仍由 bar 捕获；按下按钮
-// 则把手势原样留给按钮。这样既恢复“整条控制条即进度条”，也不会重演
-// Issue 1——拖过控件后丢掉 pressed、离不开 0:00。
+// barHits 收集这一帧播放条里的交互控件。整条 bar 同时是进度条：按下
+// 空白处或歌曲信息区开始 seek，按下传输/工具按钮则把手势留给按钮。
+// 歌曲信息区是软命中：原地松开仍算点击（打开正在播放页），移动超过
+// dragSlop 后转成 seek，避免从封面起拖误触转盘。
 type barHits struct {
-	rects []ui.Rect
+	hard  []ui.Rect
+	soft  []ui.Rect
+	softE ui.Element
 }
 
 func (h *barHits) add(els ...ui.Element) {
 	for _, el := range els {
 		if el != (ui.Element{}) {
-			h.rects = append(h.rects, el.Bounds())
+			h.hard = append(h.hard, el.Bounds())
 		}
 	}
 }
 
-func (h *barHits) over(x, y float32) bool {
-	for _, r := range h.rects {
+func (h *barHits) addSoft(el ui.Element) {
+	if el != (ui.Element{}) {
+		h.soft = append(h.soft, el.Bounds())
+		h.softE = el
+	}
+}
+
+func inRects(rects []ui.Rect, x, y float32) bool {
+	for _, r := range rects {
 		if x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H {
 			return true
 		}
 	}
 	return false
 }
+
+// dragSlop 是软命中区从“点击”判成“拖动”的位移阈值。小于它时松手仍
+// 算点击封面/歌曲信息；大于它后进度条接管，后续越过任何按钮都继续 seek。
+const dragSlop = 6.0
 
 // playerBar 是底部播放条：整条背景就是进度填充，左边是正在播放的唱片，
 // 中间是传输键与时间，右边是音质、音量与队列。布局借用桌面播放器的三段式
@@ -108,7 +121,7 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 
 	var hits barHits
 	bar.Children(func() {
-		hits.add(a.barTrack(c, t, cur, hasCur)...)
+		hits.add(a.barTrack(c, t, cur, hasCur, &hits)...)
 
 		center := ui.Column(c).Width(440).Shrink(1).MinWidth(300).Gap(3).
 			AlignItems(ui.Stretch)
@@ -129,7 +142,7 @@ func (a *App) playerBar(c *ui.Context, t *ui.Theme) {
 // barTrack is the left third: one click target for the cover and metadata,
 // with the favourite control separated so liking a song never opens the
 // now-playing view by accident.
-func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool) []ui.Element {
+func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool, barHits *barHits) []ui.Element {
 	var hits []ui.Element
 	ui.Row(c).Grow(1).Basis(0).MinWidth(150).AlignItems(ui.Center).Gap(10).Children(func() {
 		info := ui.ButtonBase(c).Grow(1).Basis(0).MinWidth(0).Gap(11).
@@ -170,17 +183,15 @@ func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool)
 		if info.Hovered() {
 			info.Background(t.SurfaceHover.Alpha(0.5))
 		}
+		// 鼠标按下由 barSeekInput 按“点击/拖动”分流；这里只处理键盘
+		// Enter/Space 的 Clicked（此时指针手势从未到过 bar）。
 		if info.Clicked() && hasCur {
-			a.npOpen = !a.npOpen
-			// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
-			a.npQueue = false
-			a.npMoreOpen = false
-			a.npQInfoOpen = false
+			a.barToggleNowPlaying()
 		}
 		if hasCur {
 			info.ContextMenu(func(m *ui.Menu) { a.barTrackMenu(m, cur) })
 		}
-		hits = append(hits, info)
+		barHits.addSoft(info)
 		if hasCur && cur.CloudFileID == "" {
 			hits = append(hits, a.loveBtn(c, cur, hasCur, t))
 		} else {
@@ -188,6 +199,14 @@ func (a *App) barTrack(c *ui.Context, t *ui.Theme, cur player.Song, hasCur bool)
 		}
 	})
 	return hits
+}
+
+func (a *App) barToggleNowPlaying() {
+	a.npOpen = !a.npOpen
+	// 重新打开时右栏回到默认的歌词；浮层也一并收起，不然旧菜单还挂着。
+	a.npQueue = false
+	a.npMoreOpen = false
+	a.npQInfoOpen = false
 }
 
 // barTrackMenu 是播放条歌曲信息区的右键菜单：跳转歌手 / 跳转专辑 / 同名搜索。
@@ -263,10 +282,13 @@ func (a *App) barTimes(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-// barSeekInput handles the whole bar as one slider. A press on a control
-// is left for that control; a press on the bar itself takes the pointer,
-// so the following moves keep arriving here even when they cross the
-// cover, transport or utility buttons. That capture is the Issue 1 guard.
+// barSeekInput 把整条播放条当滑块，但区分三种按下位置：
+//   1. 传输/音质/音量等真实按钮（hard）：完全让给按钮；
+//   2. 封面/歌曲信息（soft）：先接管，只有拖过 dragSlop 才进入 seek，
+//      原地松开再把点击交还给信息区（打开正在播放页）；
+//   3. 空白处：立即开始 seek。
+// 一旦 seek 接管了这次按压，后续移动/松手都由这里处理，越过任何按钮
+// 也不会丢；这正是 Issue 1 的回归保护。
 func (a *App) barSeekInput(ev ui.InputEvent, bar ui.Rect, hits barHits) bool {
 	if ev.Button != 0 {
 		return false
@@ -280,19 +302,46 @@ func (a *App) barSeekInput(ev ui.InputEvent, bar ui.Rect, hits barHits) bool {
 		if a.PL.Duration() <= 0 {
 			return false
 		}
-		if hits.over(bar.X+ev.X, bar.Y+ev.Y) {
+		x, y := bar.X+ev.X, bar.Y+ev.Y
+		if inRects(hits.hard, x, y) {
 			return false
 		}
-		a.seekDragging = true
-		a.seekFrac = seekFracAt(ev.X, width)
+		a.seekDownX, a.seekDownY = ev.X, ev.Y
+		a.seekTapSoft = inRects(hits.soft, x, y)
+		if !a.seekTapSoft {
+			a.seekDragging = true
+			a.seekFrac = seekFracAt(ev.X, width)
+		}
 		return true
 	case ui.InputPointerMove:
+		if a.seekTapSoft && !a.seekDragging {
+			dx := ev.X - a.seekDownX
+			dy := ev.Y - a.seekDownY
+			if dx*dx+dy*dy < dragSlop*dragSlop {
+				return true
+			}
+			a.seekTapSoft = false
+			a.seekDragging = true
+		}
 		if !a.seekDragging {
 			return false
 		}
 		a.seekFrac = seekFracAt(ev.X, width)
 		return true
 	case ui.InputPointerUp:
+		if a.seekTapSoft {
+			a.seekTapSoft = false
+			if ev.Canceled {
+				return true
+			}
+			dx := ev.X - a.seekDownX
+			dy := ev.Y - a.seekDownY
+			// 原地松开：把这次手势变成信息区点击，行为等同点封面。
+			if dx*dx+dy*dy < dragSlop*dragSlop && hits.softE != (ui.Element{}) {
+				a.barToggleNowPlaying()
+			}
+			return true
+		}
 		if !a.seekDragging {
 			return false
 		}

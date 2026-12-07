@@ -7,6 +7,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/audio"
 	"github.com/Team-Quaver/quaver-astra/internal/audio/fade"
 	mpvaudio "github.com/Team-Quaver/quaver-astra/internal/audio/mpv"
+	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
 	"github.com/egoist/mygo/ui"
@@ -335,6 +336,43 @@ func (a *App) fontSettingRow(c *ui.Context, t *ui.Theme, title, modeKey, customK
 
 func (a *App) settingsPlayback(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).FillWidth().Gap(16).MaxWidth(560).Children(func() {
+		// 音乐源：QQ 为内嵌后端，汽水走本地 bridge；切换后重启生效。
+		ui.Text(c, "音乐源").FontSize(fz(14)).FontWeight(700)
+		curSource := backend.Source(a.Conf)
+		ui.Row(c).Gap(8).Children(func() {
+			for _, s := range []struct{ key, label string }{
+				{backend.SourceQQ, "QQ 音乐"}, {backend.SourceSoda, "汽水音乐"},
+			} {
+				btn := ui.ButtonBase(c).Padding(8, 14).Radius(8).Border(1, t.Border).Transition(hoverFade)
+				btn.Children(func() { ui.Text(c, s.label).FontSize(fz(13)) })
+				if curSource == s.key {
+					btn.Background(t.Accent.Alpha(0.14))
+					btn.TextColor(t.Accent)
+				} else if btn.Hovered() {
+					btn.Background(t.SurfaceHover)
+				}
+				if btn.Clicked() && curSource != s.key {
+					a.Conf.Set(backend.SourceConfigKey, s.key)
+					curSource = s.key
+					a.invalidate()
+				}
+			}
+		})
+		if curSource == backend.SourceSoda {
+			st := backend.ProbeSoda(backend.SodaBase(a.Conf, a.API.Base))
+			col := t.TextMuted
+			if !st.Bridge {
+				col = t.Danger
+			}
+			ui.Text(c, st.Message).FontSize(fz(11.5)).TextColor(col).MaxLines(2)
+			ui.Text(c, "汽水源需要本地 bridge；会员整曲需要另配签名服务，未配置时只能播放试听/免费流。切换音乐源后请重启应用。").
+				FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		} else {
+			ui.Text(c, "默认使用内嵌 QQ 音乐后端。切换后请重启应用。").
+				FontSize(fz(11.5)).TextColor(t.TextMuted)
+		}
+		ui.Divider(c)
+
 		// 播放后端：默认 Liino 进程内原生播放；MPV 作为兼容性兜底，
 		// 切换立即生效（正在播放时从当前进度重新取流）。
 		ui.Text(c, "播放后端").FontSize(fz(14)).FontWeight(700)

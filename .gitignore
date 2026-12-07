@@ -9,6 +9,12 @@ quaver-astra-*
 # Go 链接器在受限环境下的临时目录（TMPDIR 不可用时的本地退路）
 /.gotmp/
 
+# air 热重载的本地构建产物
+/.air-tmp/
+
+# Rust bridge 构建产物
+/bridge/soda/target/
+
 # 删除操作产生的回收站
 .Trash-*/
 

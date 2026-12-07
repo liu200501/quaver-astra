@@ -65,9 +65,14 @@ type App struct {
 	// npQInfo 是音质胶囊浮窗的流参数探测缓存（后台探测、回填重绘）。
 	npQInfo qinfoProbe
 	// qualTiers 是按曲目缓存的可播档位：切档菜单只列这首歌实际拥有的音质。
-	qualTiers     songTierProbe
-	seekDragging  bool
-	seekFrac      float32
+	qualTiers    songTierProbe
+	seekDragging bool
+	seekFrac     float32
+	// seekDownX/Y 记下按下的位置；seekTapSoft 表示这次按下落在封面/歌曲
+	// 信息区，要等指针移动超过阈值才转成拖动，原地松开仍算点击。
+	seekDownX     float32
+	seekDownY     float32
+	seekTapSoft   bool
 	probedMid     string
 	lastLyricLine int
 
@@ -203,7 +208,12 @@ type App struct {
 // New 组装应用（后端已由 main 启动；v 为凭证加密存储，可 nil；version 为
 // 当前构建版本，用于更新比较）。
 func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
+	// 混合源：Client 自身按配置把请求路由到内嵌 QQ 后端或汽水 bridge。
+	// 外部设置的 API 在构造后仍可直接改 Base，QQ 源行为保持不变。
 	api := backend.NewClient(base)
+	if backend.Source(store) == backend.SourceSoda {
+		api.Base = backend.SodaBase(store, base)
+	}
 	a := &App{
 		API:              api,
 		Conf:             store,

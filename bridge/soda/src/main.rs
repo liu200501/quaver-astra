@@ -1,0 +1,500 @@
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use libresoda::soda::signature::HttpSignature;
+use libresoda::{AppCredentials, Soda, Song};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::RwLock;
+
+#[derive(Clone)]
+struct AppState {
+    soda: Arc<Soda>,
+    cache_dir: PathBuf,
+    streams: Arc<RwLock<HashMap<String, PathBuf>>>,
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    keyword: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    r#type: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    page: i64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    num: i64,
+}
+
+#[derive(Deserialize)]
+struct ResolveBody {
+    mid: String,
+    #[serde(default)]
+    tier: String,
+}
+
+#[derive(Deserialize)]
+struct CacheLimitBody {
+    bytes: i64,
+}
+
+#[derive(Deserialize)]
+struct CacheDirBody {
+    dir: String,
+}
+
+fn ok(data: Value) -> Response {
+    Json(json!({"code": 0, "msg": "ok", "data": data})).into_response()
+}
+
+fn fail(status: StatusCode, code: i64, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({"code": code, "msg": message.into(), "data": null})),
+    )
+        .into_response()
+}
+
+fn err_response(err: impl std::fmt::Display) -> Response {
+    fail(StatusCode::INTERNAL_SERVER_ERROR, -1, err.to_string())
+}
+
+fn song_id(mid: &str) -> String {
+    mid.trim().trim_start_matches("soda:").to_string()
+}
+
+fn to_song(song: &Song) -> Value {
+    let artist = if song.artist.is_empty() {
+        song.extra_get("artist").unwrap_or("").to_string()
+    } else {
+        song.artist.clone()
+    };
+    json!({
+        "mid": format!("soda:{}", song.id),
+        "id": song.id.parse::<i64>().unwrap_or_else(|_| (song.id.parse::<u64>().unwrap_or(0) as i64)),
+        "name": song.name,
+        "title": song.name,
+        "subtitle": song.album,
+        "singer": [{"id": 0, "mid": song.extra_get("artist_id").unwrap_or(""), "name": artist, "pmid": ""}],
+        "album": {"mid": song.extra_get("album_id").unwrap_or(""), "name": song.album, "pmid": ""},
+        "interval": song.duration.max(0) as i32,
+    })
+}
+
+fn tier_id(quality: &str) -> String {
+    match quality.to_ascii_lowercase().as_str() {
+        "hires" | "hi-res" | "hires_lossless" => "hires",
+        "lossless" | "flac" => "flac",
+        "dolby" => "dolby",
+        "highest" | "excellent" | "640ogg" => "640ogg",
+        "higher" | "320" => "320",
+        _ => "128",
+    }
+}
+
+fn quality_preference(tier: &str) -> &'static str {
+    match tier {
+        "hires" | "flac" => "lossless",
+        "dolby" | "640ogg" => "highest",
+        "320" => "medium",
+        "128" | "96ogg" | "192ogg" | "320ogg" | "atmos2" | "atmos51" | "atmos71" | "master" => "low",
+        _ => "",
+    }
+}
+
+fn cache_status(dir: &Path, max_bytes: i64) -> Value {
+    let mut items = 0i64;
+    let mut bytes = 0i64;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    items += 1;
+                    bytes += meta.len() as i64;
+                }
+            }
+        }
+    }
+    json!({
+        "items": items,
+        "bytes": bytes,
+        "limit_bytes": max_bytes,
+        "dir": dir.to_string_lossy(),
+    })
+}
+
+async fn health() -> Response {
+    ok(json!({"status": "ok", "source": "soda"}))
+}
+
+async fn login_status(State(state): State<AppState>) -> Response {
+    ok(json!({"logged_in": !state.soda.cookie().trim().is_empty(), "expired": false, "credential_mode": "cookie"}))
+}
+
+async fn login_logout(State(state): State<AppState>) -> Response {
+    state.soda.set_cookie("");
+    ok(Value::Null)
+}
+
+async fn login_qr(
+    State(state): State<AppState>,
+    AxumPath(_channel): AxumPath<String>,
+) -> Response {
+    match state.soda.create_qr() {
+        Ok(session) => ok(json!({
+            "qr_type": "soda",
+            "identifier": session.token,
+            "mimetype": "text/plain",
+            "data": session.scan_url,
+            "img": session.qr_image,
+        })),
+        Err(err) => err_response(err),
+    }
+}
+
+async fn login_qr_status(
+    State(state): State<AppState>,
+    AxumPath(_channel): AxumPath<String>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let key = params.get("identifier").or_else(|| params.get("key")).cloned().unwrap_or_default();
+    match state.soda.check_qr(&key) {
+        Ok(result) => {
+            let event = match result.status {
+                libresoda::model::QRLoginStatus::Waiting => 0,
+                libresoda::model::QRLoginStatus::Scanned => 1,
+                libresoda::model::QRLoginStatus::Success => 0,
+                libresoda::model::QRLoginStatus::Expired => 3,
+                libresoda::model::QRLoginStatus::Failed => 4,
+            };
+            ok(json!({
+                "event": event,
+                "done": result.status == libresoda::model::QRLoginStatus::Success,
+                "error": if result.status == libresoda::model::QRLoginStatus::Failed { result.message.clone() } else { String::new() },
+            }))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+async fn user_me(State(state): State<AppState>) -> Response {
+    let cookie = state.soda.cookie();
+    ok(json!({
+        "base_info": {
+            "name": if cookie.is_empty() { "汽水音乐" } else { "汽水用户" },
+            "avatar": "",
+        }
+    }))
+}
+
+async fn stream_tiers(State(state): State<AppState>) -> Response {
+    let membership = if state.soda.cookie().trim().is_empty() { 0 } else { 1 };
+    let all = vec![
+        json!({"id":"hires","label":"Hi-Res","rank":110,"hi_res":true,"encrypted":true,"mime":"audio/flac","ext":"flac","requires":2,"locked":false}),
+        json!({"id":"flac","label":"无损","rank":100,"hi_res":true,"encrypted":true,"mime":"audio/flac","ext":"flac","requires":2,"locked":false}),
+        json!({"id":"dolby","label":"杜比全景声","rank":88,"hi_res":false,"encrypted":true,"mime":"audio/mp4","ext":"m4a","requires":2,"locked":false}),
+        json!({"id":"640ogg","label":"HQ","rank":80,"hi_res":false,"encrypted":true,"mime":"audio/ogg","ext":"ogg","requires":2,"locked":false}),
+        json!({"id":"320","label":"320K","rank":70,"hi_res":false,"encrypted":true,"mime":"audio/mpeg","ext":"mp3","requires":1,"locked":false}),
+        json!({"id":"128","label":"128K","rank":50,"hi_res":false,"encrypted":false,"mime":"audio/mpeg","ext":"mp3","requires":0,"locked":false}),
+    ];
+    ok(json!({
+        "membership": membership,
+        "membership_label": if membership == 0 { "未登录" } else { "会员" },
+        "tiers": all.clone(),
+        "all_tiers": all,
+        "max": if membership == 0 { "128" } else { "hires" },
+    }))
+}
+
+async fn search(
+    State(state): State<AppState>,
+    Query(params): Query<SearchQuery>,
+) -> Response {
+    match state.soda.search(&params.keyword) {
+        Ok(songs) => {
+            let list: Vec<Value> = songs.iter().take(50).map(to_song).collect();
+            let total = list.len() as i64;
+            ok(json!({
+                "song": list,
+                "singer": [],
+                "album": [],
+                "songlist": [],
+                "total_num": total,
+                "nextpage": 0,
+            }))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+async fn song_detail(
+    State(state): State<AppState>,
+    AxumPath(mid): AxumPath<String>,
+) -> Response {
+    let id = song_id(&mid);
+    match state.soda.parse(&id) {
+        Ok(song) => ok(json!({
+            "track_info": {"file": {
+                "size_96ogg": 0, "size_192ogg": 0,
+                "size_128mp3": if song.size > 0 { song.size } else { 0 },
+                "size_320mp3": 0, "size_flac": 0, "size_new": [],
+            }}
+        })),
+        Err(err) => err_response(err),
+    }
+}
+
+async fn lyric(
+    State(state): State<AppState>,
+    AxumPath(mid): AxumPath<String>,
+) -> Response {
+    let id = song_id(&mid);
+    match state.soda.parse(&id) {
+        Ok(song) => match state.soda.get_lyrics(&song) {
+            Ok(lrc) => ok(json!({
+                "songid": id.parse::<i64>().unwrap_or_else(|_| (id.parse::<u64>().unwrap_or(0) as i64)),
+                "lyric": lrc,
+                "trans": "",
+                "roma": "",
+            })),
+            Err(err) => err_response(err),
+        },
+        Err(err) => err_response(err),
+    }
+}
+
+async fn resolve_stream(
+    State(state): State<AppState>,
+    Json(body): Json<ResolveBody>,
+) -> Response {
+    let id = song_id(&body.mid);
+    let song = match state.soda.parse(&id) {
+        Ok(song) => song,
+        Err(err) => return err_response(err),
+    };
+    state
+        .soda
+        .set_quality_preference(quality_preference(&body.tier));
+    let ext = if song.ext.trim().is_empty() { "m4a".to_string() } else { song.ext.trim().trim_start_matches('.').to_string() };
+    let filename = format!("{}.{}", id, ext);
+    let target = state.cache_dir.join(&filename);
+    if !target.exists() {
+        if let Err(err) = state.soda.download(&song, &target) {
+            return err_response(err);
+        }
+    }
+    let token = format!("soda-{}", id);
+    let size = fs::metadata(&target).map(|meta| meta.len() as i64).unwrap_or(0);
+    state.streams.write().await.insert(token.clone(), target);
+    let requested = if body.tier.is_empty() { "auto".to_string() } else { body.tier.clone() };
+    ok(json!({
+        "token": token,
+        "path": format!("/stream/file/{}", token),
+        "tier": tier_id("highest"),
+        "tier_label": "汽水音质",
+        "degraded": false,
+        "mime": if ext == "flac" { "audio/flac" } else { "audio/mp4" },
+        "size": size,
+        "filename": filename,
+        "encrypted": false,
+        "requested_tier": requested,
+    }))
+}
+
+async fn stream_file(
+    State(state): State<AppState>,
+    AxumPath(token): AxumPath<String>,
+    request: axum::extract::Request,
+) -> Response {
+    let path = match state.streams.read().await.get(&token).cloned() {
+        Some(path) => path,
+        None => return fail(StatusCode::NOT_FOUND, -1, "unknown stream token"),
+    };
+    let range = request.headers().get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_string);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let total = bytes.len();
+            if let Some(range) = range {
+                if let Some(spec) = range.strip_prefix("bytes=") {
+                    let mut parts = spec.splitn(2, '-');
+                    let start = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                    let end = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| total.saturating_sub(1)).min(total.saturating_sub(1));
+                    if start <= end && start < total {
+                        let slice = bytes[start..=end].to_vec();
+                        return (
+                            StatusCode::PARTIAL_CONTENT,
+                            [
+                                (header::CONTENT_TYPE, "audio/mp4".to_string()),
+                                (header::CONTENT_RANGE, format!("bytes {}-{}/{}", start, end, total)),
+                                (header::ACCEPT_RANGES, "bytes".to_string()),
+                            ],
+                            slice,
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "audio/mp4".to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+async fn cache_music_status(State(state): State<AppState>) -> Response {
+    let max = env::var("SODA_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(2 * 1024 * 1024 * 1024);
+    ok(cache_status(&state.cache_dir, max))
+}
+
+async fn cache_music_clear(
+    State(state): State<AppState>,
+    Json(_): Json<Value>,
+) -> Response {
+    let max = env::var("SODA_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(2 * 1024 * 1024 * 1024);
+    if let Ok(entries) = fs::read_dir(&state.cache_dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_file() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    state.streams.write().await.clear();
+    ok(cache_status(&state.cache_dir, max))
+}
+
+async fn cache_music_limit(
+    State(state): State<AppState>,
+    Json(body): Json<CacheLimitBody>,
+) -> Response {
+    let _ = body.bytes;
+    let max = if body.bytes <= 0 {
+        2 * 1024 * 1024 * 1024
+    } else {
+        body.bytes
+    };
+    env::set_var("SODA_CACHE_MAX_BYTES", max.to_string());
+    ok(cache_status(&state.cache_dir, max))
+}
+
+async fn cache_music_dir(
+    State(state): State<AppState>,
+    Json(body): Json<CacheDirBody>,
+) -> Response {
+    let dir = if body.dir.trim().is_empty() {
+        default_cache_dir()
+    } else {
+        PathBuf::from(body.dir.trim())
+    };
+    if let Err(err) = fs::create_dir_all(&dir) {
+        return err_response(err);
+    }
+    let max = env::var("SODA_CACHE_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(2 * 1024 * 1024 * 1024);
+    ok(cache_status(&dir, max))
+}
+
+async fn empty(Query(_): Query<HashMap<String, String>>) -> Response {
+    ok(Value::Null)
+}
+
+async fn empty_post(Json(_): Json<Value>) -> Response {
+    ok(Value::Null)
+}
+
+fn default_cache_dir() -> PathBuf {
+    env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("quaver-astra")
+        .join("soda-cache")
+}
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    let port = env::var("SODA_BRIDGE_PORT")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(18081);
+    let cookie = env::var("SODA_COOKIE").unwrap_or_default();
+    let soda = Arc::new(Soda::new(cookie));
+    soda.set_app_credentials(AppCredentials {
+        device_id: env::var("SODA_DEVICE_ID").unwrap_or_default(),
+        iid: env::var("SODA_IID").unwrap_or_default(),
+        fp: env::var("SODA_FP").unwrap_or_default(),
+        ..Default::default()
+    });
+    if let Some(provider) = HttpSignature::from_env() {
+        use libresoda::soda::signature::SignatureProvider;
+        if !provider.exposes_credentials_over_plain_http() {
+            soda.set_signature_provider(Arc::new(provider));
+        }
+    }
+    let cache_dir = default_cache_dir();
+    fs::create_dir_all(&cache_dir)?;
+    let state = AppState {
+        soda,
+        cache_dir,
+        streams: Arc::new(RwLock::new(HashMap::new())),
+    };
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/login/status", get(login_status))
+        .route("/login/logout", post(login_logout))
+        .route("/login/qrcode/{channel}", get(login_qr))
+        .route("/login/qrcode/{channel}/status", get(login_qr_status))
+        .route("/user/me", get(user_me))
+        .route("/stream/tiers", get(stream_tiers))
+        .route("/search", get(search))
+        .route("/song/{mid}/detail", get(song_detail))
+        .route("/song/{mid}/lyric", get(lyric))
+        .route("/stream/resolve", post(resolve_stream))
+        .route("/stream/file/{token}", get(stream_file))
+        .route("/lyric/{mid}", get(lyric))
+        .route("/cache/music/status", get(cache_music_status))
+        .route("/cache/music/clear", post(cache_music_clear))
+        .route("/cache/music/limit", post(cache_music_limit))
+        .route("/cache/music/dir", post(cache_music_dir))
+        .route("/user/liked", get(empty))
+        .route("/user/created-songlists", get(empty))
+        .route("/songlist/detail", get(empty))
+        .route("/login/qq-quick", get(empty))
+        .route("/user/vip", get(empty))
+        .fallback(|| async { fail(StatusCode::NOT_FOUND, -1, "not implemented by soda bridge") })
+        .with_state(state);
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    eprintln!("quaver-soda-bridge listening on http://{}", addr);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await
+}
