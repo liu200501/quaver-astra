@@ -51,7 +51,8 @@ type App struct {
 	npOpen     bool
 	npQueue    bool // 正在播放页右栏显示队列（默认显示歌词）
 	queueOpen  bool
-	sourceOpen bool // 顶栏左上角音源切换浮窗的开合
+	sourceOpen  bool
+	sodaDaily   sodaDailyState // 汽水首页每日推荐队列
 	// queueJumpPending 表示下一次队列列表建出来时要定位到正在播放的歌曲。
 	// 打开停靠栏或正在播放页右栏时置位，列表找到当前曲后清掉。
 	queueJumpPending bool
@@ -478,11 +479,7 @@ func (a *App) routeArea(c *ui.Context) {
 			a.likedView(c)
 		case r.Match("/playlists"):
 			r.Title("歌单")
-			if backend.Source(a.Conf) == backend.SourceSoda {
-				a.sodaPlaceholder(c, "汽水歌单即将接入；当前可先用搜索播放")
-			} else {
-				a.playlistsView(c)
-			}
+			a.playlistsView(c)
 		case r.Match("/cloud"):
 			r.Title("音乐网盘")
 			a.cloudView(c)

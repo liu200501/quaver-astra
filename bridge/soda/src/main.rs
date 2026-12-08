@@ -39,6 +39,19 @@ struct SearchQuery {
 }
 
 #[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default = "default_page")]
+    page: i64,
+    #[serde(default = "default_num")]
+    num: i64,
+    #[serde(default)]
+    id: String,
+}
+
+fn default_page() -> i64 { 1 }
+fn default_num() -> i64 { 100 }
+
+#[derive(Deserialize)]
 struct ResolveBody {
     mid: String,
     #[serde(default)]
@@ -714,6 +727,91 @@ async fn fallback_recommend_songlist(state: &AppState) -> Response {
     }
 }
 
+/// libresoda Playlist → quaver SonglistSummary。
+fn playlist_to_summary(p: &libresoda::Playlist) -> Value {
+    let raw_id = p.id.trim().trim_start_matches("soda:");
+    let id = raw_id.parse::<i64>().unwrap_or_else(|_| raw_id.parse::<u64>().unwrap_or(0) as i64);
+    json!({
+        "id": id,
+        "dirid": 0,
+        "title": p.name,
+        "picurl": p.cover,
+        "desc": p.description,
+        "songnum": p.track_count,
+        "listennum": p.play_count,
+        "nickname": p.creator,
+    })
+}
+
+/// GET /user/created-songlists → 我的歌单列表。
+async fn created_songlists(State(state): State<AppState>) -> Response {
+    match state.soda.get_user_playlists(1, 50) {
+        Ok(playlists) => {
+            let list: Vec<Value> = playlists.iter().map(playlist_to_summary).collect();
+            let total = list.len() as i64;
+            ok(json!({"total": total, "playlists": list, "hasmore": false}))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+/// GET /songlist/detail?id=&page=&num= → 歌单详情曲目。
+async fn songlist_detail(State(state): State<AppState>, Query(q): Query<PageQuery>) -> Response {
+    let raw_id = q.id.trim().trim_start_matches("soda:");
+    if raw_id.is_empty() {
+        return fail(StatusCode::BAD_REQUEST, -1, "缺少歌单 id");
+    }
+    match state.soda.get_playlist_songs(raw_id) {
+        Ok(songs) => {
+            let list: Vec<Value> = songs.iter().map(to_song).collect();
+            let total = list.len() as i64;
+            ok(json!({
+                "info": {"id": raw_id.parse::<i64>().unwrap_or(0), "title": "歌单", "songnum": total},
+                "creator": {},
+                "songs": list,
+                "hasmore": 0,
+                "total": total,
+            }))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
+/// GET /recommend/daily → 汽水个性化推荐队列（官方 feed/song-tab）。
+async fn recommend_daily(State(state): State<AppState>) -> Response {
+    let body = json!({
+        "played_media": [],
+        "is_first_request": true,
+        "is_did_first_request": true,
+        "feed_counts": {"mix_session_count": 1},
+    });
+    match state.soda.fetch_feed_song_tab(&body) {
+        Ok(value) => {
+            let mut songs = Vec::new();
+            let mut seen = Vec::new();
+            if let Some(items) = value.get("items").and_then(Value::as_array) {
+                for item in items {
+                    if item.get("type").and_then(Value::as_str) != Some("track") {
+                        continue;
+                    }
+                    if let Some(track) = item.pointer("/entity/track_wrapper/track") {
+                        collect_tracks(track, &mut songs, &mut seen);
+                    }
+                }
+            }
+            let total = songs.len() as i64;
+            ok(json!({
+                "info": {"id":0,"title":"每日推荐","songnum":total},
+                "creator": {},
+                "songs": songs,
+                "hasmore": value.get("has_more").and_then(Value::as_bool).unwrap_or(false) as i64,
+                "total": total,
+            }))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
 async fn empty(Query(_): Query<HashMap<String, String>>) -> Response {
     ok(Value::Null)
 }
@@ -874,8 +972,9 @@ async fn main() -> io::Result<()> {
         .route("/recommend/songlist", get(recommend_songlist))
         .route("/debug/liked", get(debug_liked))
         .route("/debug/discover", get(debug_discover))
-        .route("/user/created-songlists", get(empty))
-        .route("/songlist/detail", get(empty))
+        .route("/user/created-songlists", get(created_songlists))
+        .route("/songlist/detail", get(songlist_detail))
+        .route("/recommend/daily", get(recommend_daily))
         .route("/login/qq-quick", get(empty))
         .route("/user/vip", get(empty))
         .fallback(|| async { fail(StatusCode::NOT_FOUND, -1, "not implemented by soda bridge") })

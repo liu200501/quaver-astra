@@ -6,6 +6,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// sodaDailyState 是汽水首页「每日推荐」队列（官方 feed/song-tab）。
+type sodaDailyState struct {
+	loaded  bool
+	loading bool
+	list    songListState
+	err     string
+}
+
 // sodaNavItems 是汽水源的顶部导航。框架阶段先列出已可用的入口：
 // 首页（推荐占位）、搜索、我喜欢与歌单（占位），QQ 独占项不出现。
 var sodaNavItems = []navItem{
@@ -69,6 +77,7 @@ func (a *App) switchSource(target string) {
 
 	// 作废各源相关的页面缓存，避免显示上一个源的残留数据。
 	a.home = homeState{}
+	a.sodaDaily = sodaDailyState{}
 	a.search = searchState{}
 	a.searchHint = searchHintState{}
 	a.favLists = favListsState{}
@@ -141,7 +150,63 @@ func (a *App) sourceSwitcher(c *ui.Context, t *ui.Theme) {
 	})
 }
 
-// sodaHomeView 是汽水源首页：只展示 bridge 已实现的「新歌速递」与「推荐歌单」，
+// ensureSodaDaily 后台拉取汽水个性化推荐队列（官方 feed/song-tab）。
+func (a *App) ensureSodaDaily() {
+	st := &a.sodaDaily
+	if st.loaded || st.loading {
+		return
+	}
+	st.loading = true
+	go func() {
+		daily, err := a.API.RecommendDaily()
+		a.update(func() {
+			st.loading = false
+			st.loaded = true
+			if err != nil {
+				st.err = err.Error()
+				return
+			}
+			st.err = ""
+			st.list.songs = toPlayerSongs(daily.Songs)
+			st.list.loaded = true
+		})
+	}()
+}
+
+// sodaDailyView 画「每日推荐」：标题 + 播放全部 + 横向歌曲列表。
+func (a *App) sodaDailyView(c *ui.Context) ui.Element {
+	t := c.Theme()
+	a.ensureSodaDaily()
+	st := &a.sodaDaily
+	panel := ui.Column(c).FillWidth().Gap(10).Padding(14).Radius(16).Background(t.Surface).Border(1, t.Border)
+	panel.Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).Children(func() {
+				ui.Text(c, "每日推荐").FontSize(fz(15)).FontWeight(800)
+				ui.Text(c, "根据你的听歌习惯推荐").FontSize(fz(11.5)).TextColor(t.TextMuted)
+			})
+			if len(st.list.songs) > 0 {
+				linkButton(c, "播放全部", func() { a.playListNow(st.list.songs, 0) })
+			}
+		})
+		if st.loading && len(st.list.songs) == 0 {
+			ui.Column(c).FillWidth().Center().Padding(20).Children(func() { ui.Spinner(c) })
+			return
+		}
+		if len(st.list.songs) == 0 {
+			msg := st.err
+			if msg == "" {
+				msg = "暂时没有推荐"
+			}
+			ui.Text(c, msg).FontSize(fz(12.5)).TextColor(t.TextMuted).Padding(12)
+			return
+		}
+		a.songList(c, &st.list, nil, func(i int) { a.playListNow(st.list.songs, i) })
+	})
+	return panel
+}
+
+// sodaHomeView 是汽水源首页：每日推荐 + 新歌速递 + 推荐歌单，
 // 不显示 QQ 独占的无限电台 / AI 歌单 / 排行榜。
 func (a *App) sodaHomeView(c *ui.Context) {
 	st := &a.home
@@ -154,10 +219,12 @@ func (a *App) sodaHomeView(c *ui.Context) {
 			TrackScroll(&st.scroll).Children(func() {
 			a.homeHeader(c)
 
+			daily := a.sodaDailyView(c)
 			news := a.homeNewSongs(c, st)
 			recs := a.homeRecommendations(c, st)
 			items = []homeNavItem{
-				{label: "新歌速递", anchor: news, top: true},
+				{label: "每日推荐", anchor: daily, top: true},
+				{label: "新歌速递", anchor: news},
 				{label: "推荐歌单", anchor: recs},
 			}
 		})
