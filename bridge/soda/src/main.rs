@@ -598,10 +598,16 @@ fn collect_playlists(v: &Value, out: &mut Vec<Value>, seen: &mut Vec<String>) {
     }
 }
 
-/// 诊断端点：返回 libresoda 收藏原始 JSON（仅本机 bridge，便于校准解析）。
+/// 诊断端点：列出用户歌单（含「我喜欢的音乐」），便于校准收藏解析。
 async fn debug_liked(State(state): State<AppState>) -> Response {
-    match state.soda.collected_items("", 20, &["playable"]) {
-        Ok(items) => ok(json!({"count": items.len(), "items": items})),
+    match state.soda.get_user_playlists(1, 50) {
+        Ok(playlists) => {
+            let summary: Vec<Value> = playlists
+                .iter()
+                .map(|p| json!({"id": p.id, "name": p.name, "count": p.track_count, "source": p.source}))
+                .collect();
+            ok(json!({"count": summary.len(), "playlists": summary}))
+        }
         Err(err) => err_response(err),
     }
 }
@@ -615,21 +621,35 @@ async fn debug_discover(State(state): State<AppState>) -> Response {
 }
 
 /// GET /user/liked → SonglistDetail（我喜欢）。
+/// 官方把「我喜欢的音乐」当作一张 type==1 的系统歌单（名字含「喜欢」），
+/// 而不是 collected/playable 混合列表——后者实测恒为空。对齐 sodam 的做法。
 async fn user_liked(State(state): State<AppState>) -> Response {
-    match state.soda.collected_items("", 200, &["playable"]) {
-        Ok(items) => {
-            let mut songs = Vec::new();
-            let mut seen = Vec::new();
-            for item in items {
-                if let Some(p) = item.playable {
-                    collect_tracks(&p, &mut songs, &mut seen);
-                }
-            }
-            let total = songs.len() as i64;
+    let playlists = match state.soda.get_user_playlists(1, 50) {
+        Ok(p) => p,
+        Err(err) => return err_response(err),
+    };
+    let liked = playlists.iter().find(|p| {
+        let name = p.name.as_str();
+        name.contains("喜欢") || name.contains("收藏")
+    });
+    let Some(liked) = liked else {
+        // 没找到系统歌单时返回空列表，而不是报错（账号可能确实没有）。
+        return ok(json!({
+            "info": {"id":0,"title":"我喜欢","songnum":0},
+            "creator": {},
+            "songs": [],
+            "hasmore": 0,
+            "total": 0,
+        }));
+    };
+    match state.soda.get_playlist_songs(&liked.id) {
+        Ok(songs) => {
+            let list: Vec<Value> = songs.iter().map(to_song).collect();
+            let total = list.len() as i64;
             ok(json!({
                 "info": {"id":0,"title":"我喜欢","songnum":total},
                 "creator": {},
-                "songs": songs,
+                "songs": list,
                 "hasmore": 0,
                 "total": total,
             }))
@@ -651,8 +671,38 @@ async fn recommend_newsong(State(state): State<AppState>) -> Response {
     }
 }
 
-/// GET /recommend/songlist → {songlists:[]}（首页推荐歌单，取发现页里的 playlist）。
+/// GET /recommend/songlist → {songlists:[]}（首页推荐歌单）。
+/// 用官方 `GET /luna/me/playlist/recommend`；失败时回退到发现页递归解析。
 async fn recommend_songlist(State(state): State<AppState>) -> Response {
+    match state.soda.get_recommend_playlists() {
+        Ok(playlists) => {
+            let lists: Vec<Value> = playlists
+                .iter()
+                .filter(|p| !p.id.is_empty())
+                .map(|p| {
+                    let id = p.id.parse::<i64>().unwrap_or_else(|_| p.id.parse::<u64>().unwrap_or(0) as i64);
+                    json!({
+                        "id": id,
+                        "title": p.name,
+                        "picurl": p.cover,
+                        "desc": p.description,
+                        "songnum": p.track_count,
+                        "listennum": p.play_count,
+                        "nickname": p.creator,
+                    })
+                })
+                .collect();
+            if !lists.is_empty() {
+                return ok(json!({"songlists": lists}));
+            }
+            fallback_recommend_songlist(&state).await
+        }
+        Err(_) => fallback_recommend_songlist(&state).await,
+    }
+}
+
+/// 发现页递归解析兜底。
+async fn fallback_recommend_songlist(state: &AppState) -> Response {
     match state.soda.fetch_discover() {
         Ok(value) => {
             let mut lists = Vec::new();
