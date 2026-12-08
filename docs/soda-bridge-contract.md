@@ -126,6 +126,16 @@ bridge 的签名器配置来源优先级：`QISHUI_SIGNER_URL` / `QISHUI_SIGNER_
 登录态写回同目录 `cookie.txt`（只保留 5 个必要字段），重启后仍然有效。
 未配签名器时扫码链路仍可用（Passport 登录不依赖应用级签名）。
 
+**Cookie 会过期，注意识别**：`/login/status` 只看 Cookie 是否非空，过期时仍回报
+`logged_in=true`（假象）；真正调用业务接口（如「我喜欢」）才会返回
+`status_code=1000016 status_msg=登录状态已失效，请重新登录`。搜索靠签名器、
+不校验登录态，所以 Cookie 过期时搜索照常可用，只有收藏/歌单等账号接口失效。
+遇到账号接口报 1000016 时，用应用内汽水扫码重新登录即可刷新 `cookie.txt`。
+
+「我喜欢」的实现对齐 sodam：官方把「我喜欢的音乐」当作一张 type==1 的系统歌单，
+用 `get_user_playlists()` 找名字含「喜欢/收藏」的歌单，再 `get_playlist_songs(id)`
+取曲目；**不是** `collected_items(["playable"])`（实测恒为空）。
+
 ### 歌词差异
 
 汽水 `get_lyrics()` 返回逐字歌词后转 LRC，没有 QQ 的 QRC 逐字时间轴。
