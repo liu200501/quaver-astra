@@ -111,6 +111,7 @@ type Song struct {
 	Singers                    []Singer // 逐个歌手（跳歌手页用，Artists 是它们的拼接）
 	Album                      string
 	AlbumPmid, AlbumMid        string
+	Cover                      string // 音源返回的封面直链（汽水源用；QQ 源通常为空）
 	Interval                   float64
 	SongID                     int64
 	SongType                   int64 // 读侧枚举
@@ -520,9 +521,9 @@ func (p *Player) QueueLen() int {
 // QueueRowView 是队列/托盘渲染需要的紧凑歌曲形状。按索引取一行只复制少量
 // 字符串头，不复制整个 Song（其中还包含 Singers 切片）。
 type QueueRowView struct {
-	Mid, Title, Name, Artists, AlbumPmid, AlbumMid string
-	CloudFileID, CloudKey                          string
-	CloudHasCover                                  bool
+	Mid, Title, Name, Artists, AlbumPmid, AlbumMid, Cover string
+	CloudFileID, CloudKey                                 string
+	CloudHasCover                                         bool
 }
 
 func (s QueueRowView) DisplayName() string {
@@ -547,6 +548,7 @@ func (p *Player) QueueRow(i int) (QueueRowView, bool) {
 		Artists:       s.Artists,
 		AlbumPmid:     s.AlbumPmid,
 		AlbumMid:      s.AlbumMid,
+		Cover:         s.Cover,
 		CloudFileID:   s.CloudFileID,
 		CloudKey:      s.CloudKey,
 		CloudHasCover: s.CloudHasCover,

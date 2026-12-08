@@ -241,6 +241,7 @@ type Song struct {
 	Singer   []SingerRef `json:"singer"`
 	Album    *AlbumRef   `json:"album"`
 	Interval int         `json:"interval"`
+	Picurl   string      `json:"picurl"`
 }
 
 // SongFile 是歌曲详情里的可用文件大小表。某个档位大小为 0 表示该曲没有

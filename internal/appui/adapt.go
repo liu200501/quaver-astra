@@ -9,10 +9,12 @@ import (
 type apiAdapter struct {
 	c         *backend.Client
 	seedCache func() string
+	// isSoda 报告当前音源；汽水源没有 QQ 的 201 虚拟歌单，不能套用同一过滤规则。
+	isSoda func() bool
 }
 
-func newAPIAdapter(c *backend.Client, cacheSeed func() string) apiAdapter {
-	return apiAdapter{c: c, seedCache: cacheSeed}
+func newAPIAdapter(c *backend.Client, cacheSeed func() string, isSoda func() bool) apiAdapter {
+	return apiAdapter{c: c, seedCache: cacheSeed, isSoda: isSoda}
 }
 
 func (a apiAdapter) LoginStatus() (bool, error) {
@@ -53,6 +55,7 @@ func toPlayerSong(s backend.Song) player.Song {
 		Title:    s.Title,
 		Subtitle: s.Subtitle,
 		Artists:  s.Artists(),
+		Cover:    s.Picurl,
 		Interval: s.Duration(),
 		SongType: int64(s.Type),
 	}
@@ -94,8 +97,9 @@ func (a apiAdapter) Playlists() ([]player.PlaylistRef, error) {
 		return nil, err
 	}
 	out := make([]player.PlaylistRef, 0, len(res.Playlists))
+	soda := a.isSoda != nil && a.isSoda()
 	for _, p := range res.Playlists {
-		if p.DirID == 201 { // “我喜欢”虚拟歌单
+		if !soda && p.DirID == 201 { // QQ 的“我喜欢”虚拟歌单，汽水源没有这条规则
 			continue
 		}
 		out = append(out, player.PlaylistRef{ID: p.ID, DirID: p.DirID, Title: p.Title, Cover: p.Picurl})

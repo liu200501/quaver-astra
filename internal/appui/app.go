@@ -240,7 +240,9 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 	} else {
 		a.sodaBridge = bridge
 	}
-	pl := player.New(newAPIAdapter(api, a.localCacheSeed), a.newPlaybackEngine(), store)
+	pl := player.New(newAPIAdapter(api, a.localCacheSeed, func() bool {
+		return backend.Source(store) == backend.SourceSoda
+	}), a.newPlaybackEngine(), store)
 	a.PL = pl
 	// 缓存上限只存在内嵌后端的内存里，启动后按用户设置重推一次。
 	a.applyLocalCacheLimit()

@@ -103,6 +103,7 @@ fn to_song(song: &Song) -> Value {
         "singer": [{"id": 0, "mid": song.extra_get("artist_id").unwrap_or(""), "name": artist, "pmid": ""}],
         "album": {"mid": song.extra_get("album_id").unwrap_or(""), "name": song.album, "pmid": ""},
         "interval": song.duration.max(0) as i32,
+        "picurl": song.cover,
     })
 }
 
@@ -534,6 +535,10 @@ fn raw_track_to_song(t: &Value) -> Value {
     // 汽水 duration 是毫秒；quaver 的 interval 是秒。
     let duration_ms = t.get("duration").and_then(Value::as_i64).unwrap_or(0);
     let duration = if duration_ms > 10000 { duration_ms / 1000 } else { duration_ms };
+    let mut cover = image_url(t.get("cover").or_else(|| t.get("url_cover")));
+    if cover.is_empty() {
+        cover = image_url(album_obj.get("cover").or_else(|| album_obj.get("url_cover")));
+    }
     json!({
         "mid": format!("soda:{id}"),
         "id": id.parse::<i64>().unwrap_or_else(|_| id.parse::<u64>().unwrap_or(0) as i64),
@@ -543,6 +548,7 @@ fn raw_track_to_song(t: &Value) -> Value {
         "singer": if artists.is_empty() { json!([{"id":0,"mid":"","name":artist_name,"pmid":""}]) } else { json!(artists) },
         "album": {"mid":album_mid,"name":album_name,"pmid":""},
         "interval": duration.max(0) as i32,
+        "picurl": cover,
     })
 }
 
@@ -755,6 +761,30 @@ async fn created_songlists(State(state): State<AppState>) -> Response {
     }
 }
 
+/// GET /user/fav-songlists → 我收藏的歌单（混合收藏里的 playlist/album 项）。
+async fn fav_songlists(State(state): State<AppState>) -> Response {
+    // 收藏接口用游标翻页，当前只取第一页；hasmore 固定 false。
+    match state.soda.collected_items("", 50, &["playlist", "album"]) {
+        Ok(items) => {
+            let list: Vec<Value> = items
+                .iter()
+                .filter(|item| !item.id().is_empty())
+                .map(|item| {
+                    json!({
+                        "id": item.id().parse::<i64>().unwrap_or(0),
+                        "title": item.title(),
+                        "picurl": item.cover_url(),
+                        "songnum": 0,
+                    })
+                })
+                .collect();
+            let total = list.len() as i64;
+            ok(json!({"total": total, "playlists": list, "hasmore": false}))
+        }
+        Err(err) => err_response(err),
+    }
+}
+
 /// GET /songlist/detail?id=&page=&num= → 歌单详情曲目。
 async fn songlist_detail(State(state): State<AppState>, Query(q): Query<PageQuery>) -> Response {
     let raw_id = q.id.trim().trim_start_matches("soda:");
@@ -869,12 +899,17 @@ fn load_signer() -> Option<HttpSignature> {
     Some(HttpSignature::new(url).with_token(token))
 }
 
-const COOKIE_KEEP: [&str; 5] = [
+/// libresoda 扫码登录校验 `sessionid|sessionid_ss|sid_guard|sid_tt`，
+/// 少落盘 sid_guard 会让重启后的账号接口判定登录失效。odin_tt 是服务端
+/// 在设备身份稳定后补发的会话字段，一并保留。
+const COOKIE_KEEP: [&str; 7] = [
     "sessionid",
     "sessionid_ss",
+    "sid_guard",
     "sid_tt",
     "passport_csrf_token",
     "ttwid",
+    "odin_tt",
 ];
 
 /// 只保留登录必需字段，去掉空值与多余空格。
@@ -973,6 +1008,7 @@ async fn main() -> io::Result<()> {
         .route("/debug/liked", get(debug_liked))
         .route("/debug/discover", get(debug_discover))
         .route("/user/created-songlists", get(created_songlists))
+        .route("/user/fav-songlists", get(fav_songlists))
         .route("/songlist/detail", get(songlist_detail))
         .route("/recommend/daily", get(recommend_daily))
         .route("/login/qq-quick", get(empty))

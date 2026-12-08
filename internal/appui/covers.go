@@ -451,6 +451,9 @@ func (cc *CoverCache) FetchRaw(url string) []byte {
 // songCoverURL 是播放器曲目的封面地址：微云网盘条目优先用后端保存的
 // 自定义/刮削封面，其余情况回退 QQ 曲库专辑封面。
 func (a *App) songCoverURL(s player.Song, size int) string {
+	if s.Cover != "" {
+		return s.Cover
+	}
 	return a.cloudAwareCoverURL(s.CloudFileID, s.CloudKey, s.CloudHasCover, s.AlbumPmid, s.AlbumMid, size)
 }
 
@@ -465,6 +468,9 @@ var npBlurSizes = []int{500, 300, 150, 90}
 // songCoverURLs 返回一张封面的候选地址（高 → 低），供 CoverCache.GetBest
 // 逐级降级。微云/网盘封面只有一个地址，去重后仍是单元素。
 func (a *App) songCoverURLs(s player.Song, sizes []int) []string {
+	if s.Cover != "" {
+		return []string{s.Cover}
+	}
 	if s.CloudFileID != "" && s.CloudKey != "" && (s.CloudHasCover || a.cloudCoverJustImported(s.CloudKey)) && a.API != nil {
 		return []string{a.API.CloudCoverURL(s.CloudKey)}
 	}
@@ -479,6 +485,9 @@ func (a *App) songCoverURLs(s player.Song, sizes []int) []string {
 
 // queueRowCoverURL 是队列行视图的封面地址（QueueRowView 只带渲染字段）。
 func (a *App) queueRowCoverURL(r player.QueueRowView, size int) string {
+	if r.Cover != "" {
+		return r.Cover
+	}
 	return a.cloudAwareCoverURL(r.CloudFileID, r.CloudKey, r.CloudHasCover, r.AlbumPmid, r.AlbumMid, size)
 }
 

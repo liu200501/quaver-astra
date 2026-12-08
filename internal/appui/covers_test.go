@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Team-Quaver/quaver-astra/internal/player"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -187,6 +188,23 @@ func TestCoverPickKeepsBoundedCache(t *testing.T) {
 	cc.mu.Unlock()
 	if kept != coverKeep {
 		t.Fatalf("缓存大图 %d 张，期望上限 %d", kept, coverKeep)
+	}
+}
+
+// 汽水歌曲带封面直链时应直接用它，不再拼 QQ 音乐域名。
+func TestSongCoverUsesSourceCover(t *testing.T) {
+	const direct = "https://p3-luna.douyinpic.com/img/cover~tplv-resize:960:960.png"
+	a := &App{}
+	song := player.Song{Cover: direct, AlbumPmid: "qq-album"}
+	if got := a.songCoverURL(song, 300); got != direct {
+		t.Fatalf("songCoverURL = %q，期望汽水封面直链 %q", got, direct)
+	}
+	if got := a.songCoverURLs(song, []int{500, 300}); len(got) != 1 || got[0] != direct {
+		t.Fatalf("songCoverURLs = %v，期望单元素封面直链", got)
+	}
+	row := player.QueueRowView{Cover: direct, AlbumPmid: "qq-album"}
+	if got := a.queueRowCoverURL(row, 300); got != direct {
+		t.Fatalf("queueRowCoverURL = %q，期望汽水封面直链 %q", got, direct)
 	}
 }
 

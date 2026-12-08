@@ -61,6 +61,7 @@ type sessionSong struct {
 	Album     string          `json:"album,omitempty"`
 	AlbumPmid string          `json:"albumPmid,omitempty"`
 	AlbumMid  string          `json:"albumMid,omitempty"`
+	Cover     string          `json:"cover,omitempty"`
 	Interval  float64         `json:"interval,omitempty"`
 	SongID    int64           `json:"songId,omitempty"`
 	SongType  int64           `json:"songType,omitempty"`
@@ -94,7 +95,7 @@ func songToSession(s Song) sessionSong {
 	out := sessionSong{
 		Mid: s.Mid, Name: s.Name, Title: s.Title, Subtitle: s.Subtitle,
 		Artists: s.Artists, Album: s.Album, AlbumPmid: s.AlbumPmid,
-		AlbumMid: s.AlbumMid, Interval: s.Interval, SongID: s.SongID, SongType: s.SongType,
+		AlbumMid: s.AlbumMid, Cover: s.Cover, Interval: s.Interval, SongID: s.SongID, SongType: s.SongType,
 		CloudFileID: s.CloudFileID, CloudKey: s.CloudKey, CloudName: s.CloudName,
 		CloudHasCover: s.CloudHasCover,
 	}
@@ -111,7 +112,7 @@ func sessionToSong(ss sessionSong) Song {
 	out := Song{
 		Mid: ss.Mid, Name: ss.Name, Title: ss.Title, Subtitle: ss.Subtitle,
 		Artists: ss.Artists, Album: ss.Album, AlbumPmid: ss.AlbumPmid,
-		AlbumMid: ss.AlbumMid, Interval: ss.Interval, SongID: ss.SongID, SongType: ss.SongType,
+		AlbumMid: ss.AlbumMid, Cover: ss.Cover, Interval: ss.Interval, SongID: ss.SongID, SongType: ss.SongType,
 		CloudFileID: ss.CloudFileID, CloudKey: ss.CloudKey, CloudName: ss.CloudName,
 		CloudHasCover: ss.CloudHasCover,
 	}
